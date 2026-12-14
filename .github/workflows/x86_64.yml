@@ -118,6 +118,12 @@ jobs:
           echo "::error::以下必需符号未生效:$missing"
           exit 1
         fi
+        # 镜像形态：只出 squashfs。defconfig 若把 EXT4FS 回填成 y，会多出一整套
+        # 没人用的 ext4 镜像（发布体积翻倍），故在编译前一小时之前就拦住。
+        grep -qx '# CONFIG_TARGET_ROOTFS_EXT4FS is not set' .config \
+          || { echo "::error::CONFIG_TARGET_ROOTFS_EXT4FS 未关闭（可能被 defconfig 回填）"; exit 1; }
+        grep -qx 'CONFIG_TARGET_ROOTFS_SQUASHFS=y' .config \
+          || { echo "::error::CONFIG_TARGET_ROOTFS_SQUASHFS 未启用"; exit 1; }
 
     - name: Download package
       id: package

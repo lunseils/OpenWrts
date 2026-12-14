@@ -145,8 +145,8 @@ OpenWrt/LEDE 不带 systemd-udevd，不会出现 `ens18` 这类可预测命名�
 写盘（PVE 宿主机执行）：
 
 ```sh
-gunzip openwrt-x86-64-generic-ext4-combined-efi.img.gz
-qm importdisk <vmid> openwrt-x86-64-generic-ext4-combined-efi.img local-lvm
+gunzip openwrt-x86-64-generic-squashfs-combined-efi.img.gz
+qm importdisk <vmid> openwrt-x86-64-generic-squashfs-combined-efi.img local-lvm
 # 再到 VM 的硬件页把该磁盘挂到总线，并在「选项 → 启动顺序」里设为第一启动项
 ```
 
@@ -193,7 +193,7 @@ qm importdisk <vmid> openwrt-x86-64-generic-ext4-combined-efi.img local-lvm
 ### 界面与产物
 
 - 主题仅 `luci-theme-argon` 与 `luci-theme-bootstrap`；语言仅 `en` 与 `zh-cn`
-- 镜像仅 ext4 与 squashfs 的 combined（含 EFI 变体），ISO 与 VMDK 关闭
+- 镜像仅 squashfs 的 combined（含 EFI 变体）；ext4、ISO、VMDK 关闭
 - 自动构建：`cron '0 16 */7 * *'`，即每月 1/8/15/22/29 日 16:00 UTC（北京时间次日 00:00）。`ActionTrigger.yml` 用仓库自带 `GITHUB_TOKEN` 直接调 `workflow_dispatch` API 触发两个变体，不依赖任何外部触发服务；Release 保留最近 18 个，历史运行记录每个工作流保留最近 1 条
 
 <br>
@@ -342,10 +342,10 @@ on:
 
 | 变体 | 根分区 | 追加驱动（`Driver.config`） | 镜像 |
 |---|---|---|---|
-| `x86_64`（Standard） | 900MB | **包含**（`EXTEND_DRIVER: true`） | `openwrt-x86-64-generic-{ext4,squashfs}-combined{,-efi}.img.gz` |
+| `x86_64`（Standard） | 900MB | **包含**（`EXTEND_DRIVER: true`） | `openwrt-x86-64-generic-squashfs-{combined,combined-efi,rootfs}.img.gz` |
 | `x86_64Lite`（Lite） | 800MB | **不包含**（`EXTEND_DRIVER: false`） | 同上 |
 
-`ISO` 与 `VMDK` 镜像已关闭（`configs/x86_64.config` 中 `CONFIG_ISO_IMAGES=n`、`CONFIG_VMDK_IMAGES=n`）。
+`ext4`、`ISO`、`VMDK` 均已关闭（`configs/luci/*.config` 中 `# CONFIG_TARGET_ROOTFS_EXT4FS is not set`，`configs/x86_64.config` 中 `CONFIG_ISO_IMAGES=n`、`CONFIG_VMDK_IMAGES=n`）。只保留 squashfs 的理由：其 `/overlay` 支持 `sysupgrade` 保留配置与 `firstboot` 恢复出厂，出问题能回到干净状态；ext4 根写满后只能重刷，且两套镜像使发布体积翻倍。
 
 根分区大小由 `CONFIG_TARGET_ROOTFS_PARTSIZE` 决定（Standard 900 / Lite 800）。若需要更大的可用空间，在 `configs/luci/*.config` 中调大该值后重新编译，而不是刷机后再扩容。
 
