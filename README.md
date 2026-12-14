@@ -67,26 +67,45 @@
 
 本固件的典型运行环境是 Proxmox VE 虚拟机，单网卡桥接到 `vmbr0`，即标准单臂旁路由形态。
 
-### 网卡模型
+### 网卡模型：选 VirtIO
 
-| 模型 | 驱动 | 固件内来源 |
+| 模型 | 驱动 | 固件内来源 | 建议 |
+|---|---|---|---|
+| **VirtIO（半虚拟化）** | `virtio_net` | 内核内置（`target/linux/x86/64/config-6.*` 中 `CONFIG_VIRTIO_NET=y`） | **首选** |
+| VMware vmxnet3 | `vmxnet3` | 内核内置（`CONFIG_VMXNET3=y`） | 可用，次选 |
+| Intel E1000e | `e1000e` | x86 的 `DEFAULT_PACKAGES` 已含 `kmod-e1000e` | 可用（PCIe 82574） |
+| Intel E1000 | `e1000` | 由 `CONFIG_PACKAGE_kmod-e1000=y` 提供 | 仅作兼容兜底 |
+
+旁路由承担的是**全部内网终端的转发**，网卡的小包吞吐与宿主 CPU 占用直接决定体验，所以这个选择是有实际差别的，不是「都能用」的无差别项：
+
+| 维度 | VirtIO | E1000 |
 |---|---|---|
-| **VirtIO（半虚拟化）** | `virtio_net` | 内核内置（`target/linux/x86/64/config-6.*` 中 `CONFIG_VIRTIO_NET=y`），推荐，转发性能最好 |
-| VMware vmxnet3 | `vmxnet3` | 内核内置（`CONFIG_VMXNET3=y`） |
-| Intel E1000 | `e1000` | 由 `CONFIG_PACKAGE_kmod-e1000=y` 提供；PVE 新建虚拟机的**默认模型** |
-| Intel E1000e | `e1000e` | x86 的 `DEFAULT_PACKAGES` 已含 `kmod-e1000e` |
+| 实现方式 | Guest 与宿主共享环形队列，数据不进入硬件模拟层 | QEMU 完整模拟一颗 PCI 千兆网卡（82540EM） |
+| 吞吐上限 | 接近宿主桥接上限 | 受模拟千兆链路限制 |
+| 小包转发（pps） | 高 | 低，每包都要陷入 QEMU |
+| 宿主 CPU 占用 | 低 | 高，转发越忙越明显 |
+| 多队列（Multiqueue） | 支持，可绑多个 vCPU | 单队列 |
+| MTU | 支持大帧 | 支持有限 |
+| TSO / GSO / GRO | 生效 | 经模拟层基本失效 |
 
-> **E1000 这一行是必须留意的坑。** x86 默认包只含 `kmod-e1000e`（PCIe 82574），不含 `kmod-e1000`（PCI 82540EM），而 PVE 的 E1000 模型仿真的正是 82540EM。若缺少 `kmod-e1000`，开机后 `ip link` 只有 `lo`、没有任何网口，管理页打不开且无报错——不是网络配置错了，是驱动不存在。本仓库已在两份 `luci/*.config` 中显式选入该包。
+E1000 唯一的优势是「任何系统都能识别」的极端兼容性，而 OpenWrt/LEDE 内核原生内置 `virtio_net`，这项优势在这里没有价值。旁路由上还叠加了 OpenClash 的 tproxy + 用户态转发，CPU 开销本就高于纯路由，网卡再走模拟层会在高负载时放大抖动。
+
+> **E1000 这一行是必须留意的坑。** x86 默认包只含 `kmod-e1000e`（PCIe 82574），不含 `kmod-e1000`（PCI 82540EM），而 PVE 的 E1000 模型仿真的正是 82540EM。若缺少 `kmod-e1000`，开机后 `ip link` 只有 `lo`、没有任何网口，管理页打不开且无报错——不是网络配置错了，是驱动不存在。本仓库已在两份 `luci/*.config` 中显式选入该包，属于「万一只能用 E1000」的保险，正常部署请用 VirtIO。
 
 ### 网卡名
 
 OpenWrt/LEDE 不带 systemd-udevd，不会出现 `ens18` 这类可预测命名，网卡由内核按注册顺序命名为 `eth0`、`eth1`……。单网卡虚拟机就是 `eth0`，与 `configure.sh` 的 `LAN_DEV` 默认值一致，**无需修改**。若控制台 `ip link` 显示的不是 `eth0`，改 `LAN_DEV` 后重编。
 
+网卡名与型号无关：VirtIO、vmxnet3、E1000 在单网卡虚拟机下都注册为 `eth0`，因此**在 PVE 里切换网卡模型不需要重新编译固件**（前提是目标模型的驱动已在固件内，见上表）。
+
 ### PVE 侧设置
 
 | 项 | 设置 | 原因 |
 |---|---|---|
+| 网卡模型 | **VirtIO (paravirtualized)** | 单臂旁路由要转发全网流量，模拟网卡性能不够，见上一节 |
 | 网卡 → 桥接 | `vmbr0` | 需与主路由同一二层域，旁路由才能双向转发 |
+| Multiqueue | 设为 **vCPU 数**（如 4 核填 4） | VirtIO 多队列可让不同 vCPU 并行收包，多流并发时收益明显；E1000 无此选项 |
+| MTU | 保持 **1500** | VirtIO 支持大帧，但需 `vmbr0`、交换机、主路由同时一致，单臂链路上不一致会丢大包 |
 | VM 网卡 Firewall | **不勾选**（或 Datacenter 防火墙未启用） | 勾选后 PVE 以 nftables 过滤该 VM 的转发流量，旁路由转发会被丢弃 |
 | 混杂模式 / 多 MAC | 不需要 | 三层转发只用自身 MAC，不做透明桥 |
 | 磁盘总线 | SATA / SCSI / VirtIO Block 均可 | `SCSI_VIRTIO`、`VIRTIO_BLK` 均内核内置 |
@@ -160,7 +179,7 @@ qm importdisk <vmid> openwrt-x86-64-generic-ext4-combined-efi.img local-lvm
 | 转发加速 | `luci-app-turboacc`（DNS 加速子项已关闭，避免与代理的 DNS 劫持争抢 53 端口） |
 | 运维 | `luci-app-ttyd`、`luci-app-autoreboot`、`luci-app-poweroff`、`luci-app-firewall` |
 | 协议 | `luci-proto-wireguard`（仅 protocol，无 LuCI 应用） |
-| 网卡驱动 | `kmod-e1000`（PVE 默认 E1000 模型所需）；`virtio_net` 与 `vmxnet3` 由内核内置，见「[虚拟化部署（PVE）](#虚拟化部署pve)」 |
+| 网卡驱动 | `kmod-e1000`（兼容兜底，正常部署用 VirtIO）；`virtio_net` 与 `vmxnet3` 由内核内置，见「[虚拟化部署（PVE）](#虚拟化部署pve)」 |
 | 驱动（仅 Standard） | `configs/Driver.config`：USB 主控 / USB 以太网卡 / USB 存储 / USB 串口、f2fs / squashfs / xfs、`kmod-inet-diag`。**Lite 变体不含这些驱动**，详见「[两个变体怎么选](#两个变体怎么选)」 |
 | 主题 / 语言 | `luci-theme-argon`、`luci-theme-bootstrap`；`en`、`zh-cn` |
 
@@ -299,6 +318,7 @@ env:
 - **Lite 变体不含 USB 驱动**：`EXTEND_DRIVER` 为 `false`，`configs/Driver.config` 完全不会追加到 `.config`。靠 USB 网卡 / USB 存储联网或取数据的机器请刷 Standard；已刷 Lite 的机器若需补驱动，只能改开关重新编译，装 ipk 逐项补齐不现实（涉及 20 余个内核模块）。
 - **代理与 DNS**：turboacc 的 PDNSD / DNSFORWARDER / DNSPROXY 子项已关闭，DNS 由 dnsmasq 与 OpenClash 接管，避免三方争抢 53 端口。
 - **PVE 下务必关闭网卡防火墙**：VM 网卡勾选 Firewall 后，PVE 会用 nftables 过滤该 VM 的转发流量，表现为「管理页能打开、终端却上不了网」。
+- **PVE 网卡模型默认是 E1000，建议改成 VirtIO**：PVE 新建虚拟机默认选 Intel E1000（模拟 82540EM），吞吐与小包转发都受模拟层拖累。旁路由要转发全网流量，应改为 VirtIO 并把 Multiqueue 设为 vCPU 数；改模型不用重编固件，两者在单网卡下都注册为 `eth0`。
 - **内核下载**：OpenClash 首次启动需要联网拉取 mihomo 内核；旁路由必须先能经主路由出网。
 - **无本地编译验证**：所有改动只能通过 Actions 构建验证，本地无 LEDE 源码树。
 
