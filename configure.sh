@@ -213,4 +213,39 @@ drop_feed passwall2
 # iStore：应用商店已移除
 drop_feed istore
 
+# 6. 预置 erofs-utils 源码（绕开上游失效的下载地址）
+#    LEDE 的 tools/erofs-utils/Makefile 把源指向 git.kernel.org 的 cgit 快照，而快照文件名
+#    取决于 ref 名：仓库 tag 是 v1.8.10，PKG_SOURCE 拼出来的却是 erofs-utils-1.8.10.tar.gz。
+#    cgit 对不存在的 ref 返回 HTTP 200 + 空响应（0 字节），buildroot 算出的 sha256 是空文件的
+#    哈希，与 PKG_HASH 不符 → 转去三个 OpenWrt 镜像，而它们都没有该版本 → 404 →
+#    "ERROR: tools/erofs-utils failed to build"。tools-y 在 tools/Makefile 里是写死的，
+#    无法用 .config 关闭，因此只能在下载环节补洞。
+#    对策：按 tag 从 GitHub 取同一份源码（sha256 与 Makefile 的 PKG_HASH 完全一致）放进 dl/，
+#    buildroot 校验通过后不再联网。上游修正 URL 或换版本后，本段自动跳过。
+EROFS_MK='tools/erofs-utils/Makefile'
+if [ -f "$EROFS_MK" ] && grep -q 'erofs-utils\.git/snapshot' "$EROFS_MK"; then
+	_erofs_ver=$(sed -n 's/^PKG_VERSION:=//p' "$EROFS_MK" | tr -d ' \t\r' | head -1)
+	_erofs_sum=$(sed -n 's/^PKG_HASH:=//p' "$EROFS_MK" | tr -d ' \t\r' | head -1)
+	_erofs_tgz="dl/erofs-utils-${_erofs_ver}.tar.gz"
+	_erofs_ok=''
+	if [ -f "$_erofs_tgz" ] && [ "$(sha256sum "$_erofs_tgz" | cut -d' ' -f1)" = "$_erofs_sum" ]; then
+		_erofs_ok=1
+	fi
+	if [ -n "$_erofs_ver" ] && [ -z "$_erofs_ok" ]; then
+		mkdir -p dl
+		_erofs_url="https://codeload.github.com/erofs/erofs-utils/tar.gz/refs/tags/v${_erofs_ver}"
+		if curl -fsSL --retry 3 --connect-timeout 20 -o "$_erofs_tgz" "$_erofs_url"; then
+			if [ "$(sha256sum "$_erofs_tgz" | cut -d' ' -f1)" = "$_erofs_sum" ]; then
+				echo "    erofs-utils: 已预置 ${_erofs_tgz}（sha256 与 PKG_HASH 一致）"
+			else
+				echo "    erofs-utils: 预置文件哈希不符，已删除，交由 buildroot 自行下载"
+				rm -f "$_erofs_tgz"
+			fi
+		else
+			echo "    erofs-utils: 预置下载失败，交由 buildroot 自行下载"
+			rm -f "$_erofs_tgz"
+		fi
+	fi
+fi
+
 echo "==> 旁路由配置完成"
