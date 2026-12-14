@@ -1,14 +1,12 @@
 #!/bin/bash
-git clone --depth 1 https://github.com/destan19/OpenAppFilter package/otherapp/OpenAppFilter
-git clone --depth 1 https://github.com/zzsj0928/luci-app-pushbot package/otherapp/luci-app-pushbot
+# =============================================================================
+# 仅拉取旁路由实际使用的插件源码。
+# 已移除：OpenAppFilter（应用过滤）、luci-app-pushbot（推送）、MentoHUST（校园网
+#          认证）、UnblockNeteaseMusic（音乐解锁）——对应功能与插件已从
+#          configs/luci/*.config 中关闭，clone 只会拖慢构建、增大体积。
+# =============================================================================
 
-# Mentohust
-git clone --depth 1 https://github.com/KyleRicardo/MentoHUST-OpenWrt-ipk.git package/otherapp/mentohust
-
-# UnblockNeteaseMusic
-git clone --depth 1 -b master  https://github.com/UnblockNeteaseMusic/luci-app-unblockneteasemusic.git package/unblockneteasemusic
-
-# OpenClash
+# OpenClash（mihomo 内核）
 git clone --depth 1 https://github.com/vernesong/OpenClash.git package/luci-app-openclash
 
 # =============================================================================

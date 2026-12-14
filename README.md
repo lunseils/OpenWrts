@@ -97,35 +97,24 @@
 <br>
 
 ## 自带插件
-🍕 默认插件
-- FlClash（sing-box 内核，Rust 后端，原生 LuCI 五视图 + HTML5 WebUI）
-- PassWall2 / SSR Plus / OpenClash
-- AdGuard Home
-- Mentohust
-- ~~luci-app-vssr~~
-- luci-adbyby-plus
-- luci-app-unblockmusic
-- luci-app-ddns
-- luci-app-pushbot (全能推送)
-- luci-app-onliner
-- luci-app-ttyd
-- luci-app-turboacc
-- luci-app-upnp
-- luci-app-netdata
-- luci-usb-printer
-- luci-app-nps
-- luci-app-frpc
-- luci-app-n2n
-- luci-app-syncdial (多播插件)
-- luci-app-turboacc
-- luci-app-kms
-- luci-app-docker
-- luci-app-serverchan
-- luci-app-control-timewol (定时wol唤醒)
-- luci-app-aliyundrive-webdav (阿里云盘)
-- luci-app-filebrowser
-- luci-app-nfs   
-......
+
+固件已按旁路由用途收敛，只保留转发、代理与局域网激活相关能力。
+
+| 类别 | 插件 |
+|---|---|
+| 透明代理 | `luci-app-openclash`（mihomo 内核）、`luci-app-flclash`（sing-box 内核） |
+| KMS 激活 | `luci-app-vlmcsd`、`kmsd`、`luci-app-kms`、中文语言包 |
+| 转发加速 | `luci-app-turboacc`（流量分载 / BBR / FullCone，DNS 加速子项已关闭） |
+| 运维 | `luci-app-ttyd`、`luci-app-autoreboot`、`luci-app-poweroff`、`luci-app-firewall` |
+| 协议 | `luci-proto-wireguard`（仅 protocol，不含 LuCI 应用） |
+
+> OpenClash 与 FlClash 默认端口重叠（7892 mixed / 7893 redir），同一时间只能启用其一。
+
+已移除与旁路由无关的插件：PassWall2、SSR Plus、AdGuard Home、SmartDNS、MentoHUST、
+UnblockNeteaseMusic、应用过滤（OAF / AppFilter）、Docker / Dockerman、Samba / NFS / CIFS /
+vsftpd、qBittorrent、USB 打印、DDNS、UPnP、WOL、多拨（mwan3 / syncdial）、QoS、Netdata、
+nlbwmon、onliner、pushbot、serverchan、frpc / nps / n2n、OpenVPN / IPSec / SoftEther /
+ZeroTier、插件商店（iStore）、rclone、filebrowser 等。
 
 <br>
 
