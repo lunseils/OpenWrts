@@ -10,6 +10,7 @@
 
 - [这套固件是什么](#这套固件是什么)
 - [网络与默认参数](#网络与默认参数)
+- [虚拟化部署（PVE）](#虚拟化部署pve)
 - [固件特性](#固件特性)
 - [自带插件](#自带插件)
 - [编译流程与关键机制](#编译流程与关键机制)
@@ -59,6 +60,53 @@
 旁路由自身通过 `192.168.5.1` 出网；它不在 DHCP 中宣告自己，因此不会自动接管任何终端。
 
 > 首次刷写后如果浏览器打不开管理页，先确认网线插在 `eth0`；多网口机器首口不一定是 `eth0`，此时改 `LAN_DEV` 重新编译，或临时接显示器 `ip link` 查看网卡名。
+
+<br>
+
+## 虚拟化部署（PVE）
+
+本固件的典型运行环境是 Proxmox VE 虚拟机，单网卡桥接到 `vmbr0`，即标准单臂旁路由形态。
+
+### 网卡模型
+
+| 模型 | 驱动 | 固件内来源 |
+|---|---|---|
+| **VirtIO（半虚拟化）** | `virtio_net` | 内核内置（`target/linux/x86/64/config-6.*` 中 `CONFIG_VIRTIO_NET=y`），推荐，转发性能最好 |
+| VMware vmxnet3 | `vmxnet3` | 内核内置（`CONFIG_VMXNET3=y`） |
+| Intel E1000 | `e1000` | 由 `CONFIG_PACKAGE_kmod-e1000=y` 提供；PVE 新建虚拟机的**默认模型** |
+| Intel E1000e | `e1000e` | x86 的 `DEFAULT_PACKAGES` 已含 `kmod-e1000e` |
+
+> **E1000 这一行是必须留意的坑。** x86 默认包只含 `kmod-e1000e`（PCIe 82574），不含 `kmod-e1000`（PCI 82540EM），而 PVE 的 E1000 模型仿真的正是 82540EM。若缺少 `kmod-e1000`，开机后 `ip link` 只有 `lo`、没有任何网口，管理页打不开且无报错——不是网络配置错了，是驱动不存在。本仓库已在两份 `luci/*.config` 中显式选入该包。
+
+### 网卡名
+
+OpenWrt/LEDE 不带 systemd-udevd，不会出现 `ens18` 这类可预测命名，网卡由内核按注册顺序命名为 `eth0`、`eth1`……。单网卡虚拟机就是 `eth0`，与 `configure.sh` 的 `LAN_DEV` 默认值一致，**无需修改**。若控制台 `ip link` 显示的不是 `eth0`，改 `LAN_DEV` 后重编。
+
+### PVE 侧设置
+
+| 项 | 设置 | 原因 |
+|---|---|---|
+| 网卡 → 桥接 | `vmbr0` | 需与主路由同一二层域，旁路由才能双向转发 |
+| VM 网卡 Firewall | **不勾选**（或 Datacenter 防火墙未启用） | 勾选后 PVE 以 nftables 过滤该 VM 的转发流量，旁路由转发会被丢弃 |
+| 混杂模式 / 多 MAC | 不需要 | 三层转发只用自身 MAC，不做透明桥 |
+| 磁盘总线 | SATA / SCSI / VirtIO Block 均可 | `SCSI_VIRTIO`、`VIRTIO_BLK` 均内核内置 |
+| BIOS | UEFI 用 `*-efi` 镜像；SeaBIOS 用非 efi | — |
+
+写盘（PVE 宿主机执行）：
+
+```sh
+gunzip openwrt-x86-64-generic-ext4-combined-efi.img.gz
+qm importdisk <vmid> openwrt-x86-64-generic-ext4-combined-efi.img local-lvm
+# 再到 VM 的硬件页把该磁盘挂到总线，并在「选项 → 启动顺序」里设为第一启动项
+```
+
+### 与主路由同网段的前提
+
+`vmbr0` 上的 PVE 宿主机、终端、旁路由同处 `192.168.5.0/24`，因此：
+
+- `192.168.5.111` 必须空闲，不能与宿主机或其它设备冲突
+- 终端**手动**把网关/DNS 指到 `192.168.5.111` 才会经过旁路由；宿主机自身默认网关仍是主路由，不受影响
+- 进出流量共用同一块虚拟网卡，这是正常的单臂形态，不需要第二块网卡
 
 <br>
 
@@ -112,6 +160,7 @@
 | 转发加速 | `luci-app-turboacc`（DNS 加速子项已关闭，避免与代理的 DNS 劫持争抢 53 端口） |
 | 运维 | `luci-app-ttyd`、`luci-app-autoreboot`、`luci-app-poweroff`、`luci-app-firewall` |
 | 协议 | `luci-proto-wireguard`（仅 protocol，无 LuCI 应用） |
+| 网卡驱动 | `kmod-e1000`（PVE 默认 E1000 模型所需）；`virtio_net` 与 `vmxnet3` 由内核内置，见「[虚拟化部署（PVE）](#虚拟化部署pve)」 |
 | 驱动（仅 Standard） | `configs/Driver.config`：USB 主控 / USB 以太网卡 / USB 存储 / USB 串口、f2fs / squashfs / xfs、`kmod-inet-diag`。**Lite 变体不含这些驱动**，详见「[两个变体怎么选](#两个变体怎么选)」 |
 | 主题 / 语言 | `luci-theme-argon`、`luci-theme-bootstrap`；`en`、`zh-cn` |
 
@@ -249,6 +298,7 @@ env:
 - **`eth0` 假设**：多网口 x86 机器的首个网口不一定是 `eth0`。若刷机后无法连通，改 `LAN_DEV` 重新编译。
 - **Lite 变体不含 USB 驱动**：`EXTEND_DRIVER` 为 `false`，`configs/Driver.config` 完全不会追加到 `.config`。靠 USB 网卡 / USB 存储联网或取数据的机器请刷 Standard；已刷 Lite 的机器若需补驱动，只能改开关重新编译，装 ipk 逐项补齐不现实（涉及 20 余个内核模块）。
 - **代理与 DNS**：turboacc 的 PDNSD / DNSFORWARDER / DNSPROXY 子项已关闭，DNS 由 dnsmasq 与 OpenClash 接管，避免三方争抢 53 端口。
+- **PVE 下务必关闭网卡防火墙**：VM 网卡勾选 Firewall 后，PVE 会用 nftables 过滤该 VM 的转发流量，表现为「管理页能打开、终端却上不了网」。
 - **内核下载**：OpenClash 首次启动需要联网拉取 mihomo 内核；旁路由必须先能经主路由出网。
 - **无本地编译验证**：所有改动只能通过 Actions 构建验证，本地无 LEDE 源码树。
 
