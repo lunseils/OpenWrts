@@ -92,6 +92,23 @@ jobs:
         cd openwrt && make defconfig
         sed -i '/CONFIG_DEFAULT_luci/'d .config
         cat .config
+        # LEDE 的 luci / packages 源当前存在一处 Kconfig 递归依赖，
+        # make defconfig 撞到它时会中止符号求解，select 传播出的依赖会整段丢失
+        # （luci=y 但 luci-light/uhttpd=n）。缺符号编译一小时后才在
+        # package/install 报 "luci-light (no such package)"，故此处提前硬校验。
+        missing=''
+        for sym in CONFIG_PACKAGE_luci CONFIG_PACKAGE_luci-base CONFIG_PACKAGE_luci-light \
+                   CONFIG_PACKAGE_luci-mod-admin-full CONFIG_PACKAGE_luci-app-package-manager \
+                   CONFIG_PACKAGE_uhttpd CONFIG_PACKAGE_uhttpd-mod-ubus \
+                   CONFIG_PACKAGE_luci-app-firewall CONFIG_PACKAGE_luci-theme-bootstrap \
+                   CONFIG_PACKAGE_luci-app-openclash CONFIG_PACKAGE_kmod-nft-tproxy \
+                   CONFIG_PACKAGE_kmod-tun CONFIG_PACKAGE_luci-app-vlmcsd; do
+          grep -qx "$sym=y" .config || missing="$missing $sym"
+        done
+        if [ -n "$missing" ]; then
+          echo "::error::以下必需符号未生效:$missing"
+          exit 1
+        fi
 
     - name: Download package
       id: package

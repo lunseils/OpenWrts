@@ -235,7 +235,7 @@ IPSec / SoftEther / ZeroTier、iStore 应用商店、`material` / `netgear` 主�
 → 拉取插件源码(package.sh) → 编译 → 上传 bin → 打包 Release
 ```
 
-五处需要理解的设计：
+六处需要理解的设计：
 
 **1. 旁路由配置为什么放在 `uci-defaults` 而不是改 `config_generate`。**
 现行 LEDE 的 `package/base-files/files/bin/config_generate` 已重构为 `/etc/board.json` 驱动，内部只用 `uci -q batch` 生成配置，**不存在** `set network.lan.xxx` 这类字面行。向该文件末尾 `echo` 追加 `set ...` 只会被 shell 当作内建 `set` 命令执行，永远写不进 UCI。
@@ -252,6 +252,10 @@ buildroot 对 `.config` 中**未出现**的符号会回落到 LEDE 默认值，�
 
 **5. 内核参数写 `/etc/sysctl.d/`，不在首启脚本里 `sysctl -w`。**
 `/etc/init.d/sysctl` 是 `START=11`，早于 `network`（`START=20`）。那时 `eth0` 还没创建，所以 `99-bypass-router.conf` 只写 `all` 与 `default`：`default` 是新建接口的模板，`eth0` 注册时自动继承。若在首启脚本里写 `net.ipv4.conf.eth0.send_redirects` 这类接口级键，会因接口不存在而静默失败（`sysctl -e` 也不报错）。文件按文件名排序加载，`99-` 前缀保证覆盖 LEDE 的 `10-default.conf`。
+
+**6. LuCI 运行链在配置里显式写死，不依赖 Kconfig 的 `select` 传播。**
+LEDE 当前的 `luci` 集合 `DEPENDS:=+luci-light +luci-app-package-manager`，正常情况下由 Kconfig 的 `select` 自动拉入整条依赖。但 feeds 里存在一处递归依赖环（`firewall4 ← openwrt-fttr ← fttr-zte-mesh → rpcd ← attendedsysupgrade-common ← luci-app-attendedsysupgrade → luci → firewall → iptables ← passwall`），`make defconfig` 撞到它会以 `recursive dependency detected!` 中止符号求解，`select` 传播出的依赖整段丢失：`CONFIG_PACKAGE_luci=y` 被保留，而 `luci-light`、`luci-app-package-manager`、`uhttpd` 全部回落成 `n`。此时前 13 个编译步骤全绿，直到 `package/install` 才报 `luci-light (no such package)`，前面一小时的编译全部作废。
+因此 `configs/luci/*.config` 中显式列出了 LuCI 运行链（`luci`、`luci-light`、`luci-mod-admin-full`、`uhttpd`、`rpcd`、`ucode` 共 25 项），代价几百 KB，换来确定性。工作流在 `make defconfig` 之后还加了一道硬校验：缺任一关键符号就以 `::error::` 立即失败，不再等到一小时后。
 
 <br>
 
@@ -369,6 +373,7 @@ env:
 - **Lite 变体不含 USB 驱动**：`EXTEND_DRIVER` 为 `false`，`configs/Driver.config` 完全不会追加到 `.config`。靠 USB 网卡 / USB 存储联网或取数据的机器请刷 Standard；已刷 Lite 的机器若需补驱动，只能改开关重新编译，装 ipk 逐项补齐不现实（涉及 20 余个内核模块）。
 - **代理与 DNS**：turboacc 的 PDNSD / DNSFORWARDER / DNSPROXY 子项已关闭，DNS 由 dnsmasq 与 OpenClash 接管，避免三方争抢 53 端口。
 - **不要在 Turbo ACC 里重开 Flow Offload / SFE**：在 LuCI → Turbo ACC 里打开「软件流量分载」或「SFE」后，OpenClash 会出现「部分站点不走代理」——flow offload 让已建立连接绕过 netfilter 钩子，tproxy 规则不再命中。BBR 可以保留，它和 tproxy 不冲突。
+- **`luci-light (no such package)` 属于符号求解被打断，不是插件问题**：这类报错出现在 `package/install`，此时编译已全部完成。先 `grep CONFIG_PACKAGE_luci-light .config` 确认取值；若为 `n`，说明 Kconfig 的递归依赖又导致依赖链丢失，配置里的显式 LuCI 运行链需要补齐，而不是去改插件源码。
 - **Release 403 不是编译失败**：日志里出现 `GitHub release failed with status: 403` / `Too many retries` 时，编译与打包其实都已完成，去该次运行的 Artifacts 下载即可；修复方式见「[Release 发布权限](#release-发布权限)」。
 - **PVE 下务必关闭网卡防火墙**：VM 网卡勾选 Firewall 后，PVE 会用 nftables 过滤该 VM 的转发流量，表现为「管理页能打开、终端却上不了网」。
 - **PVE 网卡模型默认是 E1000，建议改成 VirtIO**：PVE 新建虚拟机默认选 Intel E1000（模拟 82540EM），吞吐与小包转发都受模拟层拖累。旁路由要转发全网流量，应改为 VirtIO 并把 Multiqueue 设为 vCPU 数；改模型不用重编固件，两者在单网卡下都注册为 `eth0`。
