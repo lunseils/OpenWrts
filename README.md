@@ -42,7 +42,8 @@
 
 1. **只保留 x86_64**，其余机型工作流与 `configs/*.config` 已删除；
 2. **网络参数改为旁路由模型**（静态地址 + 指向主路由的网关/DNS + 关闭全部 DHCP 与 IPv6 分配）；
-3. **插件集收敛为最小集合**（代理 + KMS + 转发加速 + 运维件），移除应用商店与全部存储/下载/VPN/监控类插件；
+3. **插件集收敛为最小集合**（代理 + KMS + 队列与拥塞控制 + 运维件），移除应用商店与全部存储/下载/VPN/监控类插件；
+   `luci-app-turboacc` 一并移除——`coolsnowwolf/luci` 的 `openwrt-25.12` 分支已无该应用（仅 `master` 与 `openwrt-24.10` 保留），在此配置里写 `=y` 只会静默失效，镜像中根本不会有它；其功能已被 `kmod-tcp-bbr`（BBR）与 `kmod-nft-fullcone`（FullCone 内核支撑）覆盖，flow offload 部分则本就必须关闭；
 4. **两个变体插件配置逐行一致**，差异只有两处：根分区（Lite 800MB / Standard 900MB）、Standard 额外追加 `configs/Driver.config` 的驱动（`EXTEND_DRIVER: true`，Lite 为 `false`）。
 
 <br>
@@ -80,12 +81,10 @@
 | `accept_redirects`（IPv4 / IPv6） | `0` | 自身路由表被对端的 redirect 改写 |
 | `net.ipv4.conf.all/default.rp_filter` | `0` | 严格反向路径过滤会把「从 `eth0` 进、路由出口也是 `eth0`」的包判为源地址异常丢弃，而这正是单臂转发 |
 | `net.ipv4.ip_forward` | `1` | 与 LEDE 默认一致，显式固定以免将来默认值变动 |
-| `net.core.default_qdisc` / `net.ipv4.tcp_congestion_control` | `fq` / `bbr` | 代理长肥管道下吞吐与延迟明显劣化（`tcp_bbr`、`sch_fq` 由 turboacc 的 `bbr_cca=1` 负责加载） |
+| `net.core.default_qdisc` / `net.ipv4.tcp_congestion_control` | `fq` / `bbr` | 代理长肥管道下吞吐与延迟明显劣化。`sch_fq.ko` 由 `kmod-sched` 提供、`tcp_bbr.ko` 由 `kmod-tcp-bbr` 提供，两者均在 `sysctl` 服务之前加载 |
 | `net.ipv4.ip_local_port_range` | `1024 65535` | 代理高并发时出站端口耗尽 |
 | `net.netfilter.nf_conntrack_max` | `65536` | 连接表写满后新连接被直接丢弃 |
-| `turboacc.sw_flow / hw_flow / sfe_flow` | `0` | **出厂默认为 `1`**。flow offload 生效后已建立连接不再经过 netfilter 钩子，OpenClash 的 nft tproxy 规则对这部分连接失效，典型表现是「部分站点时走代理时不走」 |
-| `turboacc.bbr_cca` | `1` | **出厂默认为 `0`**，BBR 处于关闭状态 |
-| `firewall.flow_offloading` / `flow_offloading_hw` | `0` | fw4 自身的 offload 与 tproxy 冲突同理，且 turboacc 会改写这两项 |
+| `firewall.flow_offloading` / `flow_offloading_hw` | `0` | flow offload 生效后已建立连接不再经过 netfilter 钩子，OpenClash 的 nft tproxy 规则对这部分连接失效，典型表现是「部分站点时走代理时不走」。fw4 默认即为 `0`，此处显式固定以免上游默认值变更 |
 | `system.ntp.server` | `ntp.aliyun.com`、`cn.pool.ntp.org`、`time.cloudflare.com` | LEDE 默认指向 `*.openwrt.pool.ntp.org`，国内首次校时常超时，订阅下载与证书校验会失败 |
 | `luci.main.lang` | `zh_cn` | 界面默认英文 |
 
@@ -179,10 +178,10 @@ qm importdisk <vmid> openwrt-x86-64-generic-ext4-combined-efi.img local-lvm
 ### 代理与加速
 
 - **透明代理**：`luci-app-openclash` + mihomo 内核，支持 redirect / tproxy / tun 三种接管；内核在首次启动时联网下载
-- **转发加速**：只保留 BBR 拥塞控制（`fq` + `bbr`）；turboacc 出厂默认开启的 Flow Offload / SFE 会绕过 netfilter 使 tproxy 失效，已预置关闭，见「[内核与转发预置](#内核与转发预置)」
-- **DNS 子项关闭**：`INCLUDE_PDNSD` / `INCLUDE_DNSFORWARDER` / `INCLUDE_DNSPROXY` 三项均 `is not set`，避免与 OpenClash 的 DNS 劫持争抢 53 端口
+- **拥塞控制**：`fq` 队列 + `bbr` 拥塞控制（`kmod-sched` 的 `sch_fq.ko`、`kmod-tcp-bbr` 的 `tcp_bbr.ko`），由编译期 sysctl 与首启脚本双重固定，见「[内核与转发预置](#内核与转发预置)」
+- **DNS 单一接管**：解析由 dnsmasq（`dnsmasq-full`）承担、分流劫持由 OpenClash 承担，镜像内不含任何额外 DNS 加速组件，不存在争抢 53 端口
 - **nftables 支撑**：`kmod-nft-nat`、`kmod-nft-tproxy`、`kmod-tun`
-- **FullCone NAT 未启用**：需 `kmod-nft-fullcone`（LEDE 的 `fullconenat-nft` 提供），当前未选入配置；firewall4 侧的 FullCone 补丁已在源码中，需要时加该符号重编
+- **FullCone NAT 已具备内核支撑、但未启用**：`kmod-nft-fullcone` 随 `luci-app-openclash` 的依赖进入镜像（manifest 中可见 `6.18.67.2023.05.17~07d93b62-r3`），firewall4 侧补丁也在源码中；`firewall.@defaults[0].fullcone_nat` 保持默认 `0`，需要时在 防火墙 → 常规设置 打开即可，无需重编
 
 ### 服务
 
@@ -206,7 +205,7 @@ qm importdisk <vmid> openwrt-x86-64-generic-ext4-combined-efi.img local-lvm
 | 透明代理 | `luci-app-openclash`（mihomo 内核） |
 | 代理支撑 | `kmod-nft-nat`、`kmod-nft-tproxy`、`kmod-tun` |
 | KMS 激活 | `luci-app-vlmcsd`、`vlmcsd`、`luci-i18n-vlmcsd-zh-cn` |
-| 转发加速 | `luci-app-turboacc`，仅保留 BBR（`bbr_cca=1`）；Flow Offload / SFE 与 DNS 加速子项均关闭——前者与 tproxy 冲突，后者争抢 53 端口 |
+| 队列与拥塞控制 | `kmod-sched`（`sch_fq`）、`kmod-tcp-bbr`（`tcp_bbr`）——纯内核件，无 LuCI 应用；`luci-app-turboacc` 不在镜像内（原因见「[这套固件是什么](#这套固件是什么)」第 3 条） |
 | 运维 | `luci-app-ttyd`、`luci-app-autoreboot`、`luci-app-poweroff`、`luci-app-firewall` |
 | 协议 | `luci-proto-wireguard`（仅 protocol，无 LuCI 应用） |
 | 网卡驱动 | `kmod-e1000`（兼容兜底，正常部署用 VirtIO）；`virtio_net` 与 `vmxnet3` 由内核内置，见「[虚拟化部署（PVE）](#虚拟化部署pve)」 |
@@ -297,7 +296,7 @@ package.sh                   插件源码拉取（当前仅 OpenClash）
 | 镜像格式（ISO / VMDK 开关） | `configs/x86_64.config` |
 | 根分区大小 | 两份 `configs/luci/*.config` 的 `CONFIG_TARGET_ROOTFS_PARTSIZE` |
 | 内核参数（转发 / 拥塞控制 / conntrack） | `configure.sh` 的 `SYSCTL_FILE` 段落 |
-| turboacc 与防火墙的转发加速开关 | `configure.sh` 首启脚本里的 turboacc / firewall 段落 |
+| 防火墙的 flow offloading 开关 | `configure.sh` 首启脚本里的 firewall 段落 |
 | 编译触发方式 | 对应 `.github/workflows/*.yml` 的 `on:` 段 |
 
 <br>
@@ -375,8 +374,8 @@ env:
 - **默认密码为 `password`**，刷机后请立即修改（或在 `configure.sh` 中替换 `ROOT_PASSWORD_HASH` 后重新编译）。
 - **`eth0` 假设**：多网口 x86 机器的首个网口不一定是 `eth0`。若刷机后无法连通，改 `LAN_DEV` 重新编译。
 - **Lite 变体不含 USB 驱动**：`EXTEND_DRIVER` 为 `false`，`configs/Driver.config` 完全不会追加到 `.config`。靠 USB 网卡 / USB 存储联网或取数据的机器请刷 Standard；已刷 Lite 的机器若需补驱动，只能改开关重新编译，装 ipk 逐项补齐不现实（涉及 20 余个内核模块）。
-- **代理与 DNS**：turboacc 的 PDNSD / DNSFORWARDER / DNSPROXY 子项已关闭，DNS 由 dnsmasq 与 OpenClash 接管，避免三方争抢 53 端口。
-- **不要在 Turbo ACC 里重开 Flow Offload / SFE**：在 LuCI → Turbo ACC 里打开「软件流量分载」或「SFE」后，OpenClash 会出现「部分站点不走代理」——flow offload 让已建立连接绕过 netfilter 钩子，tproxy 规则不再命中。BBR 可以保留，它和 tproxy 不冲突。
+- **代理与 DNS**：DNS 由 dnsmasq 与 OpenClash 接管，镜像内没有第三方 DNS 加速组件，不存在三方争抢 53 端口。
+- **不要重新打开 firewall 的 flow offloading**：在 LuCI → 防火墙 → 常规设置 里勾选「软件流量分载」或「硬件流量分载」后，OpenClash 会出现「部分站点不走代理」——flow offload 让已建立连接绕过 netfilter 钩子，tproxy 规则不再命中。BBR 与它无关，可以保留。
 - **`luci-light (no such package)` 属于符号求解被打断，不是插件问题**：这类报错出现在 `package/install`，此时编译已全部完成。先 `grep CONFIG_PACKAGE_luci-light .config` 确认取值；若为 `n`，说明 Kconfig 的递归依赖又导致依赖链丢失，配置里的显式 LuCI 运行链需要补齐，而不是去改插件源码。
 - **`tools/*` 失败与 `.config` 无关**：`tools-y` 是写死的宿主工具链，改插件配置无法关闭。日志出现 `Download failed` + `Hash of the downloaded file does not match` 时，先看记录的两个 sha256——`e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855` 是**空文件**的哈希，等于上游地址返回了空响应，与本地配置无关。
 - **Release 403 不是编译失败**：日志里出现 `GitHub release failed with status: 403` / `Too many retries` 时，编译与打包其实都已完成，去该次运行的 Artifacts 下载即可；修复方式见「[Release 发布权限](#release-发布权限)」。

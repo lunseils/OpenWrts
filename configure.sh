@@ -88,22 +88,10 @@ uci -q batch <<-UCI_EOF
 	set system.@system[0].zonename='Asia/Shanghai'
 UCI_EOF
 
-# --- 转发路径：关闭一切会绕过 netfilter 的加速，保留 BBR ---
-# turboacc 出厂默认 sw_flow/hw_flow/sfe_flow 全为 1。flow offload 一旦生效，已建立
-# 连接就不再经过 netfilter 钩子，OpenClash 的 nft tproxy 规则对这部分连接失效，
-# 典型表现是"部分站点时走代理时不走"。旁路由必须关闭，只保留 BBR。
-if [ -n "$(uci -q get turboacc.config)" ]; then
-	uci -q batch <<-UCI_EOF
-	set turboacc.config.sw_flow='0'
-	set turboacc.config.hw_flow='0'
-	set turboacc.config.sfe_flow='0'
-	set turboacc.config.bbr_cca='1'
-	set turboacc.config.dns_caching='0'
-	UCI_EOF
-	uci commit turboacc
-fi
-
-# fw4 自身的 flow offloading 与 tproxy 冲突；turboacc 会改写这两项，此处显式固定
+# --- 转发路径：关闭 fw4 的 flow offloading，与 tproxy 共存 ---
+# flow offload 一旦生效，已建立连接就不再经过 netfilter 钩子，OpenClash 的 nft tproxy
+# 规则对这部分连接失效，典型表现是"部分站点时走代理时不走"。
+# fw4 默认即为关闭，此处显式固定，避免上游默认值变更后静默打开。
 if [ -n "$(uci -q get firewall.@defaults[0])" ]; then
 	uci -q batch <<-UCI_EOF
 	set firewall.@defaults[0].flow_offloading='0'
@@ -111,6 +99,14 @@ if [ -n "$(uci -q get firewall.@defaults[0])" ]; then
 	UCI_EOF
 	uci commit firewall
 fi
+
+# --- 队列与拥塞控制：运行期再确认一次 ---
+# /etc/sysctl.d/99-bypass-router.conf 由 /etc/init.d/sysctl（START=11）加载，而
+# sch_fq / tcp_bbr 由 /etc/init.d/boot 的 load_modules 在前一步加载，正常情况下已就绪。
+# 但若上游调整了模块加载时序，那一次写入会被内核拒绝（sysctl -e 静默跳过）。
+# 首启脚本此时模块必然可用，补写一次确保生效；接口未起时亦不影响，值作用于全局。
+sysctl -w net.core.default_qdisc=fq >/dev/null 2>&1
+sysctl -w net.ipv4.tcp_congestion_control=bbr >/dev/null 2>&1
 
 # --- 界面默认中文 ---
 if [ -n "$(uci -q get luci.main)" ]; then
@@ -174,8 +170,9 @@ net.ipv4.conf.default.rp_filter = 0
 net.ipv4.ip_forward = 1
 
 # 5) 拥塞控制与队列
-#    tcp_bbr / sch_fq 由 turboacc（bbr_cca=1）负责加载；若加载尚早，sysctl -e 会跳过
-#    写入而不中断启动。
+#    sch_fq.ko 由 kmod-sched 提供（AUTOLOAD 73），tcp_bbr.ko 由 kmod-tcp-bbr 提供，
+#    均由 /etc/init.d/boot 的 load_modules 在 sysctl（START=11）之前加载。
+#    首启脚本另有一次 sysctl -w 兜底，防止上游调整加载时序后这两项静默失效。
 net.core.default_qdisc = fq
 net.ipv4.tcp_congestion_control = bbr
 net.ipv4.tcp_fastopen = 3
