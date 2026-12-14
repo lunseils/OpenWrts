@@ -18,8 +18,11 @@ LAN_IP='192.168.5.111'              # 旁路由自身地址
 LAN_NETMASK='255.255.255.0'
 LAN_GATEWAY='192.168.5.1'           # 主路由（上游网关）
 LAN_DNS='192.168.5.1'               # 交主路由解析，避免 DNS 泄漏与污染
-ROOT_PASSWORD_HASH='$1$WgVsVujy$JeMWApgBJ.HfKcAjfJlJz1'
-                                    # 可用 openssl passwd -1 生成替换
+ROOT_PASSWORD_HASH='$6$wbBypass2026$2mQWh7wDU79.XhsEekDCMNkBYIchzwE4ty7US5CoQF8UGNSAjEpTPjMase8W2c0RNzL3GYCftVRckH0PONJcv0'
+                                    # 明文：password（便于分发的国际惯例默认值，刷机后应立即修改）
+                                    # 换密码：openssl passwd -6 '新密码'，替换上面整行
+                                    # 或配仓库 Secret ROOT_PASSWORD_HASH 覆盖，无需改代码
+                                    # $6$ = SHA-512，已在目标机 musl crypt 上实测可登录
 CONFIG_GENERATE='package/base-files/files/bin/config_generate'
 SHADOW_FILE='package/base-files/files/etc/shadow'
 UCI_DEFAULTS='package/base-files/files/etc/uci-defaults/99-bypass-router'
