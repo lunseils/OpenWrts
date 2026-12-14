@@ -56,7 +56,7 @@
 | 绑定的物理网卡 | `eth0` | `configure.sh` 顶部 `LAN_DEV` |
 | 上游网关 | `192.168.5.1` | `configure.sh` 顶部 `LAN_GATEWAY` |
 | DNS | `192.168.5.1`（交主路由解析，避免 DNS 泄漏） | `configure.sh` 顶部 `LAN_DNS` |
-| 用户名 / 密码 | `root` / `password` | `configure.sh` 顶部 `ROOT_PASSWORD_HASH` |
+| 用户名 / 密码 | `root` / 由 `ROOT_PASSWORD_HASH` 决定，**现值不是 `password`**（见[注意事项](#注意事项)） | `configure.sh` 顶部 `ROOT_PASSWORD_HASH` 或仓库 Secret 同名项 |
 | DHCPv4 | 关闭（`dhcp.lan.ignore=1` + `dhcp.lan.dhcpv4=disabled`，两者缺一都会让 LuCI 显示成「服务器」） | `configure.sh` 首启脚本 |
 | IPv6 | 默认不分发：不发 RA、不响应 DHCPv6、不做 NDP 代理（`bypass.guard.ipv6=1` 可放开） | — |
 | 时区 | `CST-8` / `Asia/Shanghai` | `configure.sh` |
@@ -388,7 +388,7 @@ env:
 ## 注意事项
 
 - **这是旁路由固件，不是主路由**。它不运行 DHCPv4 服务，终端拿不到由它分配的地址；必须手动把网关/DNS 指向 `192.168.5.111`。
-- **默认密码为 `password`**，刷机后请立即修改（或在 `configure.sh` 中替换 `ROOT_PASSWORD_HASH` 后重新编译）。
+- **默认 root 密码不是 `password`**。`configure.sh` 的 `ROOT_PASSWORD_HASH` 自 2026-05-18（提交 `0711be9`）起是历史遗留值的 `$1$`（MD5）哈希，README 曾长期误记为 `password`。若要换成自己知道、可预期的密码，不必改代码：在仓库 **Settings → Secrets → Actions** 新增 `ROOT_PASSWORD_HASH`，用 `openssl passwd -6 '你的密码'` 生成（`$6$` = SHA-512），两个工作流会在执行 `configure.sh` 前替换该行；未配置时沿用仓库内默认值。刷机后再在 LuCI 改一次最稳，LuCI 会以系统支持的强度重写 `/etc/shadow`。构建期会校验 `/etc/shadow` 的 root 字段与 `ROOT_PASSWORD_HASH` 一致且非空——否则 `sed` 未命中时固件会以**空密码**出厂。
 - **`eth0` 假设**：多网口 x86 机器的首个网口不一定是 `eth0`。若刷机后无法连通，改 `LAN_DEV` 重新编译。
 - **Lite 变体不含 USB 驱动**：`EXTEND_DRIVER` 为 `false`，`configs/Driver.config` 完全不会追加到 `.config`。靠 USB 网卡 / USB 存储联网或取数据的机器请刷 Standard；已刷 Lite 的机器若需补驱动，只能改开关重新编译，装 ipk 逐项补齐不现实（涉及 20 余个内核模块）。
 - **代理与 DNS**：DNS 由 dnsmasq 与 OpenClash 接管，镜像内没有第三方 DNS 加速组件，不存在三方争抢 53 端口。

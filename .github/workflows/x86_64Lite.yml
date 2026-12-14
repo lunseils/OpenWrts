@@ -62,8 +62,23 @@ jobs:
           prefix: 'openwrt'
 
     - name: 加载自定义源配置
+      env:
+        ROOT_PW_HASH: ${{ secrets.ROOT_PASSWORD_HASH }}
       run: |
         [ -e $FEEDS_CONF ] && mv $FEEDS_CONF openwrt/feeds.conf.default
+        # root 密码：仓库默认哈希是历史遗留值，可用仓库 Secret 覆盖而无需改代码
+        # 先校验格式，避免非法串写进 configure.sh 后编译出无法登录成空密码的固件
+        if [ -n "$ROOT_PW_HASH" ]; then
+          case "$ROOT_PW_HASH" in
+            \$1\$*|\$5\$*|\$6\$*|\$y\$*|\$2*) ;;
+            *) echo "::error::secrets.ROOT_PASSWORD_HASH 不是合法 crypt 哈希（应以 \$1\$/\$5\$/\$6\$/\$y\$/\$2 开头）"; exit 1 ;;
+          esac
+          case "$ROOT_PW_HASH" in
+            *[\&\|\ ]*) echo "::error::哈希含 & | 空格，拒绝替换"; exit 1 ;;
+          esac
+          sed -i "s|^ROOT_PASSWORD_HASH=.*|ROOT_PASSWORD_HASH='${ROOT_PW_HASH}'|" "$SYS_CONF_SH"
+          echo "root 密码哈希已由仓库 Secret 覆盖"
+        fi
         chmod +x $SYS_CONF_SH
         cd openwrt
         $GITHUB_WORKSPACE/$SYS_CONF_SH
@@ -74,6 +89,15 @@ jobs:
           || { echo "::error::99-bypass-router 缺 dhcp.lan.ignore=1"; exit 1; }
         test -x package/base-files/files/etc/init.d/bypass-guard \
           || { echo "::error::缺少 /etc/init.d/bypass-guard 固化守卫"; exit 1; }
+        # 密码：sed 未命中时 root 字段会保持为空，固件即以空密码出厂
+        want_pw=$(sed -n "s/^ROOT_PASSWORD_HASH='\(.*\)'$/\1/p" "$GITHUB_WORKSPACE/$SYS_CONF_SH")
+        got_pw=$(awk -F: '$1=="root"{print $2}' package/base-files/files/etc/shadow)
+        [ -n "$want_pw" ] || { echo "::error::configure.sh 中未解析到 ROOT_PASSWORD_HASH"; exit 1; }
+        [ -n "$got_pw" ] || { echo "::error::/etc/shadow 的 root 密码为空（sed 未命中）"; exit 1; }
+        [ "$got_pw" = "$want_pw" ] || { echo "::error::/etc/shadow 的 root 哈希与 ROOT_PASSWORD_HASH 不一致"; exit 1; }
+        case "$got_pw" in
+          \$1\$*) echo "::warning::root 密码为 MD5(\$1\$) 哈希，强度低：建议配置仓库 Secret 或在 LuCI 改密码" ;;
+        esac
 
     - name: 更新软件源
       run: cd openwrt && ./scripts/feeds update -a
