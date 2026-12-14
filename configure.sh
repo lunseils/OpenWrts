@@ -23,6 +23,7 @@ ROOT_PASSWORD_HASH='$1$WgVsVujy$JeMWApgBJ.HfKcAjfJlJz1'
 CONFIG_GENERATE='package/base-files/files/bin/config_generate'
 SHADOW_FILE='package/base-files/files/etc/shadow'
 UCI_DEFAULTS='package/base-files/files/etc/uci-defaults/99-bypass-router'
+SYSCTL_FILE='package/base-files/files/etc/sysctl.d/99-bypass-router.conf'
 # -----------------------------------------------------------------------
 
 echo "==> 旁路由配置：${LAN_IP}/${LAN_NETMASK} 网关 ${LAN_GATEWAY} 网卡 ${LAN_DEV}"
@@ -87,6 +88,45 @@ uci -q batch <<-UCI_EOF
 	set system.@system[0].zonename='Asia/Shanghai'
 UCI_EOF
 
+# --- 转发路径：关闭一切会绕过 netfilter 的加速，保留 BBR ---
+# turboacc 出厂默认 sw_flow/hw_flow/sfe_flow 全为 1。flow offload 一旦生效，已建立
+# 连接就不再经过 netfilter 钩子，OpenClash 的 nft tproxy 规则对这部分连接失效，
+# 典型表现是"部分站点时走代理时不走"。旁路由必须关闭，只保留 BBR。
+if [ -n "$(uci -q get turboacc.config)" ]; then
+	uci -q batch <<-UCI_EOF
+	set turboacc.config.sw_flow='0'
+	set turboacc.config.hw_flow='0'
+	set turboacc.config.sfe_flow='0'
+	set turboacc.config.bbr_cca='1'
+	set turboacc.config.dns_caching='0'
+	UCI_EOF
+	uci commit turboacc
+fi
+
+# fw4 自身的 flow offloading 与 tproxy 冲突；turboacc 会改写这两项，此处显式固定
+if [ -n "$(uci -q get firewall.@defaults[0])" ]; then
+	uci -q batch <<-UCI_EOF
+	set firewall.@defaults[0].flow_offloading='0'
+	set firewall.@defaults[0].flow_offloading_hw='0'
+	UCI_EOF
+	uci commit firewall
+fi
+
+# --- 界面默认中文 ---
+if [ -n "$(uci -q get luci.main)" ]; then
+	uci -q set luci.main.lang='zh_cn'
+	uci commit luci
+fi
+
+# --- NTP：国内源，避免首次校时超时导致订阅与证书校验失败 ---
+if [ -n "$(uci -q get system.ntp)" ]; then
+	uci -q delete system.ntp.server
+	uci -q add_list system.ntp.server='ntp.aliyun.com'
+	uci -q add_list system.ntp.server='cn.pool.ntp.org'
+	uci -q add_list system.ntp.server='time.cloudflare.com'
+	uci -q set system.ntp.enable_server='0'
+fi
+
 uci commit network
 uci commit dhcp
 uci commit system
@@ -103,7 +143,50 @@ sed -i \
 	"$UCI_DEFAULTS"
 chmod 755 "$UCI_DEFAULTS"
 
-# 4. 软件源：剔除旁路由用不到的 feed
+# 4. 内核参数预置
+#    /etc/init.d/sysctl 为 START=11，早于 network（START=20）执行，按文件名顺序加载
+#    /etc/sysctl.d/*.conf。99- 前缀保证在 10-default.conf 之后生效。此时 eth0 尚未创建，
+#    因此只写 all / default：default 是新建接口的模板，eth0 创建时自动继承。
+mkdir -p "$(dirname "$SYSCTL_FILE")"
+cat > "$SYSCTL_FILE" <<'SYSCTL_EOF'
+# 单臂旁路由预置内核参数（由 configure.sh 生成，勿手改）
+# 99- 前缀用于在 10-default.conf 之后加载，以下值覆盖 LEDE 默认。
+
+# 1) 不向终端发 ICMP 重定向
+#    单臂形态进出同为 eth0，内核会判定"终端可直连主路由"而发 redirect，
+#    终端据此改走主路由，流量整段绕过旁路由与代理。必须关闭。
+net.ipv4.conf.all.send_redirects = 0
+net.ipv4.conf.default.send_redirects = 0
+
+# 2) 不接受 ICMP 重定向，避免自身路由表被对端改写
+net.ipv4.conf.all.accept_redirects = 0
+net.ipv4.conf.default.accept_redirects = 0
+net.ipv6.conf.all.accept_redirects = 0
+net.ipv6.conf.default.accept_redirects = 0
+
+# 3) 关闭反向路径过滤
+#    rp_filter=1 时，从 eth0 进入而路由出口也是 eth0 的包会被判为源地址异常并丢弃，
+#    而这正是单臂旁路由的常规转发形态。
+net.ipv4.conf.all.rp_filter = 0
+net.ipv4.conf.default.rp_filter = 0
+
+# 4) 转发（与 10-default.conf 一致，显式固定）
+net.ipv4.ip_forward = 1
+
+# 5) 拥塞控制与队列
+#    tcp_bbr / sch_fq 由 turboacc（bbr_cca=1）负责加载；若加载尚早，sysctl -e 会跳过
+#    写入而不中断启动。
+net.core.default_qdisc = fq
+net.ipv4.tcp_congestion_control = bbr
+net.ipv4.tcp_fastopen = 3
+net.ipv4.tcp_slow_start_after_idle = 0
+
+# 6) 代理场景的出站连接规模
+net.ipv4.ip_local_port_range = 1024 65535
+net.netfilter.nf_conntrack_max = 65536
+SYSCTL_EOF
+
+# 5. 软件源：剔除旁路由用不到的 feed
 #    按 feed 名匹配，而非整行匹配：LEDE 自带源存在同名条目但 URL 可能不同
 #    （如 helloworld 自带 .git 后缀），整行比较会漏判。
 #    helloworld 属 LEDE 默认启用，只能注释掉；passwall 两个源本脚本已不再追加，
@@ -128,5 +211,6 @@ drop_feed helloworld
 drop_feed passwall_packages
 drop_feed passwall2
 # iStore：应用商店已移除
+drop_feed istore
 
 echo "==> 旁路由配置完成"

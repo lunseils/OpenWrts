@@ -57,11 +57,37 @@
 | DHCPv4 | 关闭（`dhcp.lan.ignore=1`） | — |
 | IPv6 | 不发 RA、不响应 DHCPv6、不做 NDP 代理、不分配前缀 | — |
 | 时区 | `CST-8` / `Asia/Shanghai` | `configure.sh` |
+| Flow Offload / SFE | 关闭（会绕过 tproxy，见下） | `configure.sh` 预置段 |
+| 拥塞控制 | `bbr` + `fq` 队列 | 同上 |
+| ICMP 重定向 | 不发送、不接受 | 同上 |
+| NTP | 国内源（阿里 / pool / Cloudflare） | 同上 |
+| 界面语言 | 中文（`luci.main.lang=zh_cn`） | 同上 |
 
 **接入方式**：终端保持由主路由 `192.168.5.1` 分配地址，把**网关与 DNS 手动指向 `192.168.5.111`** 才会经旁路由出网。
 旁路由自身通过 `192.168.5.1` 出网；它不在 DHCP 中宣告自己，因此不会自动接管任何终端。
 
 > 首次刷写后如果浏览器打不开管理页，先确认网线插在 `eth0`；多网口机器首口不一定是 `eth0`，此时改 `LAN_DEV` 重新编译，或临时接显示器 `ip link` 查看网卡名。
+
+### 内核与转发预置
+
+`configure.sh` 在编译期把内核参数写入镜像的 `/etc/sysctl.d/99-bypass-router.conf`：`/etc/init.d/sysctl` 为 `START=11`（早于 `network`），按文件名顺序加载，`99-` 前缀保证覆盖 LEDE 自带的 `10-default.conf`。转发相关开关另有部分通过首启的 `99-bypass-router` 写 UCI。
+
+| 项 | 预置值 | 不预置的后果 |
+|---|---|---|
+| `net.ipv4.conf.all/default.send_redirects` | `0` | 单臂形态进出同为 `eth0`，内核会判定「终端可直连主路由」而发 ICMP redirect，终端据此改走主路由，**整段流量绕过旁路由与代理** |
+| `accept_redirects`（IPv4 / IPv6） | `0` | 自身路由表被对端的 redirect 改写 |
+| `net.ipv4.conf.all/default.rp_filter` | `0` | 严格反向路径过滤会把「从 `eth0` 进、路由出口也是 `eth0`」的包判为源地址异常丢弃，而这正是单臂转发 |
+| `net.ipv4.ip_forward` | `1` | 与 LEDE 默认一致，显式固定以免将来默认值变动 |
+| `net.core.default_qdisc` / `net.ipv4.tcp_congestion_control` | `fq` / `bbr` | 代理长肥管道下吞吐与延迟明显劣化（`tcp_bbr`、`sch_fq` 由 turboacc 的 `bbr_cca=1` 负责加载） |
+| `net.ipv4.ip_local_port_range` | `1024 65535` | 代理高并发时出站端口耗尽 |
+| `net.netfilter.nf_conntrack_max` | `65536` | 连接表写满后新连接被直接丢弃 |
+| `turboacc.sw_flow / hw_flow / sfe_flow` | `0` | **出厂默认为 `1`**。flow offload 生效后已建立连接不再经过 netfilter 钩子，OpenClash 的 nft tproxy 规则对这部分连接失效，典型表现是「部分站点时走代理时不走」 |
+| `turboacc.bbr_cca` | `1` | **出厂默认为 `0`**，BBR 处于关闭状态 |
+| `firewall.flow_offloading` / `flow_offloading_hw` | `0` | fw4 自身的 offload 与 tproxy 冲突同理，且 turboacc 会改写这两项 |
+| `system.ntp.server` | `ntp.aliyun.com`、`cn.pool.ntp.org`、`time.cloudflare.com` | LEDE 默认指向 `*.openwrt.pool.ntp.org`，国内首次校时常超时，订阅下载与证书校验会失败 |
+| `luci.main.lang` | `zh_cn` | 界面默认英文 |
+
+之所以用 `/etc/sysctl.d/` 而不是在首启脚本里 `sysctl -w`：该服务在网卡创建**之前**执行，只写 `all` / `default` 就能让随后创建的 `eth0` 继承模板，避免「设置时 `eth0` 还不存在」的失败；`sysctl -e` 也会跳过尚未加载模块的参数而不中断启动。
 
 <br>
 
@@ -151,7 +177,7 @@ qm importdisk <vmid> openwrt-x86-64-generic-ext4-combined-efi.img local-lvm
 ### 代理与加速
 
 - **透明代理**：`luci-app-openclash` + mihomo 内核，支持 redirect / tproxy / tun 三种接管；内核在首次启动时联网下载
-- **转发加速**：`luci-app-turboacc` 的软件流量分载（Flow Offload）与 BBR 拥塞控制
+- **转发加速**：只保留 BBR 拥塞控制（`fq` + `bbr`）；turboacc 出厂默认开启的 Flow Offload / SFE 会绕过 netfilter 使 tproxy 失效，已预置关闭，见「[内核与转发预置](#内核与转发预置)」
 - **DNS 子项关闭**：`INCLUDE_PDNSD` / `INCLUDE_DNSFORWARDER` / `INCLUDE_DNSPROXY` 三项均 `is not set`，避免与 OpenClash 的 DNS 劫持争抢 53 端口
 - **nftables 支撑**：`kmod-nft-nat`、`kmod-nft-tproxy`、`kmod-tun`
 - **FullCone NAT 未启用**：需 `kmod-nft-fullcone`（LEDE 的 `fullconenat-nft` 提供），当前未选入配置；firewall4 侧的 FullCone 补丁已在源码中，需要时加该符号重编
@@ -178,7 +204,7 @@ qm importdisk <vmid> openwrt-x86-64-generic-ext4-combined-efi.img local-lvm
 | 透明代理 | `luci-app-openclash`（mihomo 内核） |
 | 代理支撑 | `kmod-nft-nat`、`kmod-nft-tproxy`、`kmod-tun` |
 | KMS 激活 | `luci-app-vlmcsd`、`vlmcsd`、`luci-i18n-vlmcsd-zh-cn` |
-| 转发加速 | `luci-app-turboacc`（DNS 加速子项已关闭，避免与代理的 DNS 劫持争抢 53 端口） |
+| 转发加速 | `luci-app-turboacc`，仅保留 BBR（`bbr_cca=1`）；Flow Offload / SFE 与 DNS 加速子项均关闭——前者与 tproxy 冲突，后者争抢 53 端口 |
 | 运维 | `luci-app-ttyd`、`luci-app-autoreboot`、`luci-app-poweroff`、`luci-app-firewall` |
 | 协议 | `luci-proto-wireguard`（仅 protocol，无 LuCI 应用） |
 | 网卡驱动 | `kmod-e1000`（兼容兜底，正常部署用 VirtIO）；`virtio_net` 与 `vmxnet3` 由内核内置，见「[虚拟化部署（PVE）](#虚拟化部署pve)」 |
@@ -207,7 +233,7 @@ IPSec / SoftEther / ZeroTier、iStore 应用商店、`material` / `netgear` 主�
 → 拉取插件源码(package.sh) → 编译 → 上传 bin → 打包 Release
 ```
 
-三处需要理解的设计：
+五处需要理解的设计：
 
 **1. 旁路由配置为什么放在 `uci-defaults` 而不是改 `config_generate`。**
 现行 LEDE 的 `package/base-files/files/bin/config_generate` 已重构为 `/etc/board.json` 驱动，内部只用 `uci -q batch` 生成配置，**不存在** `set network.lan.xxx` 这类字面行。向该文件末尾 `echo` 追加 `set ...` 只会被 shell 当作内建 `set` 命令执行，永远写不进 UCI。
@@ -218,6 +244,12 @@ LEDE 自带 `feeds.conf.default` 默认启用 `helloworld`，构建脚本历史�
 
 **3. 插件开关必须显式写 `is not set`。**
 buildroot 对 `.config` 中**未出现**的符号会回落到 LEDE 默认值，仅删除 `CONFIG_PACKAGE_xxx=y` 行等于没有关闭。因此被移除的插件在 `configs/luci/*.config` 中逐条写了 `# CONFIG_PACKAGE_xxx is not set`。
+
+**4. 构建依赖清单放在仓库内，不引用外部 URL。**
+`Initialization environment` 步骤现在从仓库根目录的 `openwrt-env` 读取 apt 包清单（内容即 LEDE 官方 README 的 Ubuntu 依赖）。此前该步骤用 `curl` 拉取一个远程 raw 地址，而那个地址指向的分支并不存在，请求返回 404，命令替换结果为空，`apt-get install` 在无包名状态下执行——依赖到底有没有装上，日志里看不出来。清单收进仓库后，构建期的外部依赖只剩 `coolsnowwolf/lede` 一处。
+
+**5. 内核参数写 `/etc/sysctl.d/`，不在首启脚本里 `sysctl -w`。**
+`/etc/init.d/sysctl` 是 `START=11`，早于 `network`（`START=20`）。那时 `eth0` 还没创建，所以 `99-bypass-router.conf` 只写 `all` 与 `default`：`default` 是新建接口的模板，`eth0` 注册时自动继承。若在首启脚本里写 `net.ipv4.conf.eth0.send_redirects` 这类接口级键，会因接口不存在而静默失败（`sysctl -e` 也不报错）。文件按文件名排序加载，`99-` 前缀保证覆盖 LEDE 的 `10-default.conf`。
 
 <br>
 
@@ -254,6 +286,8 @@ package.sh                   插件源码拉取（当前仅 OpenClash）
 | 驱动 / 文件系统支持 | `configs/Driver.config`；要让 Lite 也生效，改 `x86_64Lite.yml` 的 `EXTEND_DRIVER` 为 `true` |
 | 镜像格式（ISO / VMDK 开关） | `configs/x86_64.config` |
 | 根分区大小 | 两份 `configs/luci/*.config` 的 `CONFIG_TARGET_ROOTFS_PARTSIZE` |
+| 内核参数（转发 / 拥塞控制 / conntrack） | `configure.sh` 的 `SYSCTL_FILE` 段落 |
+| turboacc 与防火墙的转发加速开关 | `configure.sh` 首启脚本里的 turboacc / firewall 段落 |
 | 编译触发方式 | 对应 `.github/workflows/*.yml` 的 `on:` 段 |
 
 <br>
@@ -319,6 +353,7 @@ env:
 - **`eth0` 假设**：多网口 x86 机器的首个网口不一定是 `eth0`。若刷机后无法连通，改 `LAN_DEV` 重新编译。
 - **Lite 变体不含 USB 驱动**：`EXTEND_DRIVER` 为 `false`，`configs/Driver.config` 完全不会追加到 `.config`。靠 USB 网卡 / USB 存储联网或取数据的机器请刷 Standard；已刷 Lite 的机器若需补驱动，只能改开关重新编译，装 ipk 逐项补齐不现实（涉及 20 余个内核模块）。
 - **代理与 DNS**：turboacc 的 PDNSD / DNSFORWARDER / DNSPROXY 子项已关闭，DNS 由 dnsmasq 与 OpenClash 接管，避免三方争抢 53 端口。
+- **不要重开 Flow Offload / SFE**：在 LuCI → Turbo ACC 里打开「软件流量分载」或「SFE」后，OpenClash 会出现「部分站点不走代理」——flow offload 让已建立连接绕过 netfilter 钩子，tproxy 规则不再命中。BBR 可以保留，它和 tproxy 不冲突。
 - **PVE 下务必关闭网卡防火墙**：VM 网卡勾选 Firewall 后，PVE 会用 nftables 过滤该 VM 的转发流量，表现为「管理页能打开、终端却上不了网」。
 - **PVE 网卡模型默认是 E1000，建议改成 VirtIO**：PVE 新建虚拟机默认选 Intel E1000（模拟 82540EM），吞吐与小包转发都受模拟层拖累。旁路由要转发全网流量，应改为 VirtIO 并把 Multiqueue 设为 vCPU 数；改模型不用重编固件，两者在单网卡下都注册为 `eth0`。
 - **内核下载**：OpenClash 首次启动需要联网拉取 mihomo 内核；旁路由必须先能经主路由出网。
