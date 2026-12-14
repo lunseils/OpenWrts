@@ -16,6 +16,7 @@
 - [固件特性](#固件特性)
 - [自带插件](#自带插件)
 - [编译流程与关键机制](#编译流程与关键机制)
+- [编译加速与缓存](#编译加速与缓存)
 - [仓库结构](#仓库结构)
 - [常见改动点](#常见改动点)
 - [触发构建](#触发构建)
@@ -229,8 +230,9 @@ IPSec / SoftEther / ZeroTier、iStore 应用商店、`material` / `netgear` 主�
 工作流（`.github/workflows/x86_64.yml`、`x86_64Lite.yml`）按以下顺序执行：
 
 ```
-初始化环境 → 拉取 LEDE 源码 → 缓存 → 加载自定义源(configure.sh) → 更新/安装 feeds
-→ 载入机型配置(x86_64.config) → 追加驱动(Driver.config，仅 Standard) → 应用插件配置(luci/*.config)
+初始化环境 → 释放磁盘 → 拉取 LEDE 源码 → 恢复三层缓存（工具链 / ccache / dl）
+→ 加载自定义源(configure.sh) → 更新/安装 feeds → 载入机型配置(x86_64.config)
+→ 追加驱动(Driver.config，仅 Standard) → 应用插件配置(luci/*.config)
 → 拉取插件源码(package.sh) → 编译 → 上传 bin → 打包 Release
 ```
 
@@ -258,7 +260,31 @@ LEDE 当前的 `luci` 集合 `DEPENDS:=+luci-light +luci-app-package-manager`，
 
 **7. 构建期预置 `erofs-utils` 源码，绕开上游失效的下载地址。**
 `tools-y` 里的工具不归 `.config` 管（`tools/Makefile` 写死 `tools-y += erofs-utils`），而 LEDE 的 `tools/erofs-utils/Makefile` 把源指向 `git.kernel.org` 的 cgit 快照：tag 名是 `v1.8.10`，拼出来的文件名却是 `erofs-utils-1.8.10.tar.gz`。cgit 对该 ref 返回 **HTTP 200 + 空响应**，`buildroot` 算出的 sha256 是空文件哈希（`e3b0c442…`），与 `PKG_HASH` 不符；转去 `sources.cdn.openwrt.org` / `sources.openwrt.org` / `mirror2.openwrt.org` 又都是 404，于是 `ERROR: tools/erofs-utils failed to build`。
-`configure.sh` 因此在配置阶段按 tag 从 GitHub 取同一份源码写入 `dl/`——其 sha256 与 Makefile 里的 `PKG_HASH` **完全一致**，`buildroot` 校验通过后不再联网。上游修好 URL 或换版本时该段自动跳过（以 `Makefile` 里是否仍有 `erofs-utils.git/snapshot` 为判据）。先前几轮构建能过，是因为 `dl/` 由 Actions 缓存恢复，源码根本没有联网下载（旧日志里搜不到对 `git.kernel.org` 的请求）；本次 Cache 步骤报 `Cache mode: write`（只写不读，未命中），`dl/` 为空，潜伏问题才暴露出来。
+`configure.sh` 因此在配置阶段按 tag 从 GitHub 取同一份源码写入 `dl/`——其 sha256 与 Makefile 里的 `PKG_HASH` **完全一致**，`buildroot` 校验通过后不再联网。上游修好 URL 或换版本时该段自动跳过（以 `Makefile` 里是否仍有 `erofs-utils.git/snapshot` 为判据）。先前几轮构建能过，是因为 `dl/` 由 Actions 缓存恢复，源码根本没有联网下载（旧日志里搜不到对 `git.kernel.org` 的请求）；本次 Cache 步骤报 `Cache mode: write`（只写不读，未命中），`dl/` 为空，潜伏问题才暴露出来。`dl/` 现由独立缓存层承接，见[编译加速与缓存](#编译加速与缓存)。
+
+<br>
+
+## 编译加速与缓存
+
+4 核标准 runner 上的冷启动全量编译约 90 分钟，其中真正不可压缩的只有内核与少数单线程包。工作流用三层**相互独立**的缓存剥离重复劳动：
+
+| 层 | 缓存对象 | 键 | 命中后省下 |
+|---|---|---|---|
+| 工具链 | `staging_dir/host*`、`staging_dir/tool*` | `openwrt/tools`、`openwrt/toolchain` 最后一次提交 | 15–25 分钟：命中即摘掉 `Makefile` 的 stamp 依赖，不再重编工具链 |
+| ccache | `openwrt/.ccache` | 每次 run 存新条目，按前缀恢复最近一份 | 内核与常用包从分钟级降到秒级，全量可落到 25–35 分钟 |
+| 源码包 | `openwrt/dl` | `feeds.conf.default` + `configs/**` + `configure.sh` + `package.sh` 指纹 | 10–15 分钟下载，并规避上游链接偶发 404 导致的编译中断 |
+
+三点必须理解：
+
+**1. ccache 与工具链必须分开缓存。** 上游 `stupidloud/cachewrtbuild` 把 `.ccache` 和工具链塞进同一次 `actions/cache`，键里带 `tools/toolchain` 的提交哈希。LEDE 的 `tools/` 几乎每天有提交，工具链键一变，ccache 随之整体作废——这是旧实现仍要 90 分钟的根因。现在工具链用 `cachewrtbuild`（`ccache: 'false'`），ccache 单独用 `actions/cache`，两者互不牵连。
+
+**2. ccache 不是默认开启的。** `config CCACHE` 定义在 `config/Config-devel.in`，写作 `bool "Use ccache" if DEVEL` 且**没有** `default`，即默认 `n`。只有 `.config` 里出现 `CONFIG_CCACHE=y` 时，`rules.mk` 的 `ifneq ($(CONFIG_CCACHE),)` 才会把 `TARGET_CC`/`HOSTCC` 前缀成 `ccache ...`。工作流在 `make defconfig` 之前显式写入该行，并在编译前 `ccache -z`、编译后 `ccache -s` 打印命中率；若统计恒为 0，说明该符号没有留在 `.config`，缓存层等于空转。
+
+**3. 磁盘要先腾。** 标准 runner 可用磁盘约 14 GB，而 LEDE 全量编译（`build_dir` + `staging_dir` + `dl` + `bin`）需要 18–20 GB。第一步用 `jlumbroso/free-disk-space` 清掉预装 Android SDK、.NET、Haskell 与 tool-cache，腾出约 25 GB，从根上消除 `No space left on device` 引发的随机失败与整轮重编。
+
+其余与时间直接相关的设置：`timeout-minutes: 180` 防异常挂起占满 6 小时额度；上传固件用 `compression-level: 0`（镜像本身已是 `.img.gz`，再压只费 CPU 不省体积）；发布步骤升级到 `softprops/action-gh-release@v2`（v1 的 node16 运行时已被 GitHub 弃用）。
+
+冷启动首次写入缓存会额外花 3–5 分钟（ccache 压缩后约 0.6–0.9 GB，`dl` 约 1.5 GB）。仓库缓存额度 10 GB，超出按最近最少使用淘汰——命中过的条目会被刷新，工具链层不会被 ccache 挤掉，无需手工清理。需要整体重建缓存时，把两个工作流 `env.CACHE_VER` 加一即可（旧条目由 LRU 自然回收）。
 
 <br>
 
@@ -298,6 +324,7 @@ package.sh                   插件源码拉取（当前仅 OpenClash）
 | 内核参数（转发 / 拥塞控制 / conntrack） | `configure.sh` 的 `SYSCTL_FILE` 段落 |
 | 防火墙的 flow offloading 开关 | `configure.sh` 首启脚本里的 firewall 段落 |
 | 编译触发方式 | 对应 `.github/workflows/*.yml` 的 `on:` 段 |
+| 强制重建全部缓存（改了工具链/编译器相关设置后） | 两个工作流 `env.CACHE_VER` 加一 |
 
 <br>
 
