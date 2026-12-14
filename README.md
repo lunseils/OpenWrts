@@ -6,7 +6,7 @@
 [![Issues][issues-shield]][issues-url]
 [![MIT License][license-shield]][license-url]
 
-！！！！！！！！！！！！！！！！！！！！！！！注意：使用本固件须看完整说明内容！！！！！！！！！！！！！！！！！！！！！！！
+！！！！！！！注意：使用本固件须看完整说明内容！！！！！！！
 
 ## 目录
 
