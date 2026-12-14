@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
 
 # 发布 Release 需要写权限。仓库的 workflow 默认权限若为只读，缺这段会在
-# 「发布固件到Release」处以 403 失败（此时编译本身已经成功）
+# 「Upload firmware to release」处以 403 失败（此时编译本身已经成功）
 permissions:
   contents: write
 
@@ -24,39 +24,14 @@ env:
   UPLOAD_FIRMWARE: true
   UPLOAD_RELEASE: true
   TZ: Asia/Shanghai
-  # ---- ccache：编译缓存 ----
-  # 路径必须与下方「复用编译缓存」的 path 完全一致。
-  CCACHE_DIR: /mnt/workdir/openwrt/.ccache
-  CCACHE_MAXSIZE: 2G
-  CCACHE_COMPRESS: true
-  CCACHE_COMPRESSLEVEL: 6
-  CCACHE_NOHASHDIR: true
-  # 缓存命名版本：缓存内容结构不兼容时整体加一，强制换新缓存
-  CACHE_VER: v2
 
 jobs:
   build:
     runs-on: ubuntu-22.04
-    # 全量编译约 90 分钟；上限 180 分钟，避免异常挂起占满 6 小时额度
-    timeout-minutes: 180
 
     steps:
     - name: 检出仓库代码
       uses: actions/checkout@v4
-
-    # 标准 runner 可用磁盘约 14 GB，而 LEDE 全量编译（build_dir + staging_dir
-    # + dl + bin）需要 18-20 GB。释放预装 SDK 可腾出约 25 GB，从根上消除
-    # 「No space left on device」导致的随机失败与整轮重编。
-    - name: 释放磁盘空间
-      uses: jlumbroso/free-disk-space@v1.3.1
-      with:
-        tool-cache: true
-        android: true
-        dotnet: true
-        haskell: true
-        large-packages: false
-        docker-images: false
-        swap-storage: false
 
     - name: 初始化编译环境
       env:
@@ -66,6 +41,8 @@ jobs:
         sudo -E apt-get -qq update
         test -s openwrt-env
         sudo -E apt-get -qq install $(cat openwrt-env)
+        sudo -E apt-get -qq autoremove --purge
+        sudo -E apt-get -qq clean
         sudo timedatectl set-timezone "$TZ"
         sudo mkdir -p /mnt/workdir
         sudo chown $USER:$GROUPS /mnt/workdir
@@ -77,43 +54,12 @@ jobs:
         git clone --depth 1 $REPO_URL -b $REPO_BRANCH openwrt
         ln -sf /mnt/workdir/openwrt $GITHUB_WORKSPACE/openwrt
 
-    # 1) 工具链缓存：staging_dir/host* + staging_dir/tool*
-    #    键由 openwrt/tools、openwrt/toolchain 最后一次提交决定——上游不动这两个
-    #    目录时精确命中，命中即跳过工具链编译（约 15-25 分钟）。
-    #    ccache 已拆到独立步骤：原实现把 ccache 一并挂在工具链 hash 下，工具链
-    #    提交一变，ccache 也跟着全部失效，这是最贵的隐性浪费。
-    - name: 复用工具链缓存
+    - name: 缓存编译依赖
       uses: stupidloud/cachewrtbuild@main
       with:
-        ccache: 'false'
-        toolchain: 'true'
-        skip: 'true'
-        mixkey: 'x86'
-        prefix: 'openwrt'
-
-    # 2) ccache：与 .config 无关，每次 run 存一份新条目、按前缀恢复最近一份。
-    #    命中后单个包从「分钟级」降到「秒级」，内核与常用库受益最明显。
-    #    与 Standard 共用 x86 前缀，两个变体可互相受益。
-    - name: 复用编译缓存
-      uses: actions/cache@v4
-      with:
-        path: /mnt/workdir/openwrt/.ccache
-        key: ccache-${{ env.CACHE_VER }}-${{ env.OPNAME }}-${{ github.run_id }}-${{ github.run_attempt }}
-        restore-keys: |
-          ccache-${{ env.CACHE_VER }}-${{ env.OPNAME }}-
-          ccache-${{ env.CACHE_VER }}-
-
-    # 3) dl：全部上游源码包（约 1.5 GB）。命中后 make download 只补缺失项，
-    #    省掉每轮 10-15 分钟下载，同时规避上游链接偶发 404 导致的编译中断。
-    #    key 含配置指纹：配置不变则精确命中且不重复写入，配置变更由前缀兜底。
-    - name: 复用源码包缓存
-      uses: actions/cache@v4
-      with:
-        path: /mnt/workdir/openwrt/dl
-        key: dl-${{ env.CACHE_VER }}-${{ env.OPNAME }}-${{ hashFiles('feeds.conf.default', 'configs/**', 'package.sh', 'configure.sh') }}
-        restore-keys: |
-          dl-${{ env.CACHE_VER }}-${{ env.OPNAME }}-
-          dl-${{ env.CACHE_VER }}-
+          ccache: 'true'
+          mixkey: 'x86'
+          prefix: 'openwrt'
 
     - name: 加载自定义源配置
       run: |
@@ -144,13 +90,9 @@ jobs:
     - name: 修改同步配置
       run: |
         cat $EXTERNAL_FILE >> openwrt/.config
-        # buildroot 仅在该符号生效时把 $(CC) 包装成 ccache。非 DEVEL 构建下它
-        # 依赖 CCACHE_AVAILABLE 探测，显式置 y 可确保上面的 .ccache 缓存真正被用到。
-        echo 'CONFIG_CCACHE=y' >> openwrt/.config
         cd openwrt && make defconfig
         sed -i '/CONFIG_DEFAULT_luci/'d .config
-        ccache_on=$(grep -cx 'CONFIG_CCACHE=y' .config || true)
-        echo "== CCACHE enabled: $ccache_on"
+        cat .config
         # LEDE 的 luci / packages 源当前存在一处 Kconfig 递归依赖，
         # make defconfig 撞到它时会中止符号求解，select 传播出的依赖会整段丢失
         # （luci=y 但 luci-light/uhttpd=n）。缺符号编译一小时后才在
@@ -176,16 +118,15 @@ jobs:
       run: |
         cd openwrt
         make download -j$(nproc)
+        find dl -size -1024c -exec ls -l {} \;
         find dl -size -1024c -exec rm -f {} \;
 
     - name: 开始编译固件
       id: compile
       run: |
         cd openwrt
-        ccache -z >/dev/null 2>&1 || true
         echo -e "$(nproc) 线程编译中"
         make -j$(nproc) V=s || make -j4 V=s
-        ccache -s || true
         echo "status=success" >> $GITHUB_OUTPUT
         grep '^CONFIG_TARGET.*DEVICE.*=y' .config | sed -r 's/.*DEVICE_(.*)=y/\1/' > DEVICE_NAME
         [ -s DEVICE_NAME ] && echo "DEVICE_NAME=_$(cat DEVICE_NAME)" >> $GITHUB_ENV
@@ -211,14 +152,12 @@ jobs:
         echo "FIRMWARE=$PWD" >> $GITHUB_ENV
         echo "status=success" >> $GITHUB_OUTPUT
 
-    # 固件本身已是压缩镜像（.img.gz），再压缩只费 CPU 不省体积
     - name: 上传固件压缩包
       uses: actions/upload-artifact@main
       if: steps.organize.outputs.status == 'success' && !cancelled()
       with:
         name: OpenWrt固件${{ env.DEVICE_NAME }}${{ env.FILE_DATE }}
         path: ${{ env.FIRMWARE }}
-        compression-level: 0
 
     - name: 生成发布标签
       id: tag
