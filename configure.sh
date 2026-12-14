@@ -65,7 +65,9 @@ uci -q batch <<-UCI_EOF
 	set network.lan.delegate='0'
 UCI_EOF
 
-# --- LAN：停止本机 DHCPv4 / DHCPv6 / RA / NDP 服务，地址统一由主路由分配 ---
+# --- LAN：本机不提供任何 DHCP 服务，地址分配完全由主路由负责 ---
+#   IPv4 : ignore=1        → dnsmasq 不在该接口监听 DHCP
+#   IPv6 : ra/dhcpv6/ndp   → 不发 RA、不响应 DHCPv6、不做 NDP 代理
 uci -q delete dhcp.lan.dhcpv6
 uci -q delete dhcp.lan.ra
 
@@ -75,6 +77,9 @@ uci -q batch <<-UCI_EOF
 	set dhcp.lan.dhcpv6='disabled'
 	set dhcp.lan.ndp='disabled'
 UCI_EOF
+
+# odhcpd 不接管 DHCPv4（固件默认 0，此处显式固定，避免上游默认变更后旁路由抢答）
+[ -n "$(uci -q get dhcp.odhcpd)" ] && uci -q set dhcp.odhcpd.maindhcp='0'
 
 # --- 时区与本地化时间（影响日志、证书校验）---
 uci -q batch <<-UCI_EOF
