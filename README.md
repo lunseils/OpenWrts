@@ -30,7 +30,7 @@
 | 平台 | 仅 `x86_64`，两个变体：`x86_64`（Standard）与 `x86_64Lite`（Lite） |
 | 上游源码 | [coolsnowwolf/lede](https://github.com/coolsnowwolf/lede) |
 | 代理方案 | OpenClash（mihomo 内核），唯一代理入口 |
-| 不提供 | DHCP 服务、IPv6 前缀分配、RA 通告、PPP/PPPoE、多拨 |
+| 不启用 | DHCPv4 服务、RA 通告、DHCPv6 应答、NDP 代理、IPv6 前缀委派；无 WAN 接口，不做 PPPoE 拨号 |
 | 已裁剪 | 树莓派、Rockchip（NanoPi / Orange Pi）等非 x86 机型的工作流与配置 |
 
 与上游 [bigbugcc/OpenWrts](https://github.com/bigbugcc/OpenWrts) 的差异：
@@ -38,7 +38,7 @@
 1. **只保留 x86_64**，其余机型工作流与 `configs/*.config` 已删除；
 2. **网络参数改为旁路由模型**（静态地址 + 指向主路由的网关/DNS + 关闭全部 DHCP 与 IPv6 分配）；
 3. **插件集收敛为最小集合**（代理 + KMS + 转发加速 + 运维件），移除应用商店与全部存储/下载/VPN/监控类插件；
-4. **Lite 与 Standard 内容一致**，仅根分区大小不同（800MB / 900MB）。
+4. **两个变体插件配置逐行一致**，差异只有两处：根分区（Lite 800MB / Standard 900MB）、Standard 额外追加 `configs/Driver.config` 的驱动（`EXTEND_DRIVER: true`，Lite 为 `false`）。
 
 <br>
 
@@ -64,14 +64,39 @@
 
 ## 固件特性
 
-- 周更：`ActionTrigger.yml` 定时拉取最新 LEDE 源码编译并发布 Release
-- 单臂旁路由网络模型，开箱即为旁路网关，无需手工改 `/etc/config/network`
-- 透明代理：OpenClash（mihomo 内核），支持 redirect / tproxy / tun 三种接管
-- 转发加速：turboacc 流量分载 + BBR + FullCone
-- 局域网 KMS：vlmcsd，供内网 Windows / Office 激活
-- 运维件：网页终端（ttyd）、定时重启、一键关机
-- 精简界面：argon + bootstrap 双主题，中文 / 英文
-- 仅产出 ext4 / squashfs 镜像（ISO 与 VMDK 已关闭，减少产物体积）
+按四组说明，每项均可在 `configs/` 或 `configure.sh` 中对应到具体开关。
+
+### 网络模型
+
+| 项 | 实现 |
+|---|---|
+| 接口 | LAN 直接绑 `eth0`（`network.lan.device`），无 `br-lan` 桥接；**不存在 WAN 接口** |
+| 地址 | 静态 `192.168.5.111/24`，网关与 DNS 均指向主路由 `192.168.5.1` |
+| DHCPv4 | 关闭：`dhcp.lan.ignore=1`，dnsmasq 仅保留 DNS 解析 |
+| IPv6 | `ra=disabled`、`dhcpv6=disabled`、`ndp=disabled`、`delegate=0`；协议栈保留（`CONFIG_IPV6=y`），不做地址分配 |
+| odhcpd | `maindhcp=0`，不接管 DHCPv4 |
+| 生效方式 | 由 `/etc/uci-defaults/99-bypass-router` 首启写入，执行后自动删除 |
+
+> `ppp`、`ppp-mod-pppoe`、`odhcp6c`、`odhcpd-ipv6only` 随 LEDE 的 `DEFAULT_PACKAGES.router` 进入固件，但**没有任何接口引用**，既不会拨号也不会分配地址。要彻底剔除，须在 `configs/luci/*.config` 中显式写 `is not set`（原因见「编译流程与关键机制」第 3 条）。
+
+### 代理与加速
+
+- **透明代理**：`luci-app-openclash` + mihomo 内核，支持 redirect / tproxy / tun 三种接管；内核在首次启动时联网下载
+- **转发加速**：`luci-app-turboacc` 的软件流量分载（Flow Offload）与 BBR 拥塞控制
+- **DNS 子项关闭**：`INCLUDE_PDNSD` / `INCLUDE_DNSFORWARDER` / `INCLUDE_DNSPROXY` 三项均 `is not set`，避免与 OpenClash 的 DNS 劫持争抢 53 端口
+- **nftables 支撑**：`kmod-nft-nat`、`kmod-nft-tproxy`、`kmod-tun`
+- **FullCone NAT 未启用**：需 `kmod-nft-fullcone`（LEDE 的 `fullconenat-nft` 提供），当前未选入配置；firewall4 侧的 FullCone 补丁已在源码中，需要时加该符号重编
+
+### 服务
+
+- **KMS**：`vlmcsd` 后端 + `luci-app-vlmcsd` 界面 + `luci-i18n-vlmcsd-zh-cn` 语言包，供内网 Windows / Office 激活
+- **运维**：ttyd 网页终端、autoreboot 定时重启、poweroff 一键关机、firewall 防火墙界面
+
+### 界面与产物
+
+- 主题仅 `luci-theme-argon` 与 `luci-theme-bootstrap`；语言仅 `en` 与 `zh-cn`
+- 镜像仅 ext4 与 squashfs 的 combined（含 EFI 变体），ISO 与 VMDK 关闭
+- 自动构建：`cron '0 16 */7 * *'`，即每月 1/8/15/22/29 日 16:00 UTC（北京时间次日 00:00），由 `bigbugcc/ActionBot` 派发 `repository_dispatch`；Release 保留最近 18 个
 
 <br>
 
@@ -83,10 +108,11 @@
 |---|---|
 | 透明代理 | `luci-app-openclash`（mihomo 内核） |
 | 代理支撑 | `kmod-nft-nat`、`kmod-nft-tproxy`、`kmod-tun` |
-| KMS 激活 | `luci-app-vlmcsd`、`kmsd`、`luci-app-kms`、中文语言包 |
+| KMS 激活 | `luci-app-vlmcsd`、`vlmcsd`、`luci-i18n-vlmcsd-zh-cn` |
 | 转发加速 | `luci-app-turboacc`（DNS 加速子项已关闭，避免与代理的 DNS 劫持争抢 53 端口） |
 | 运维 | `luci-app-ttyd`、`luci-app-autoreboot`、`luci-app-poweroff`、`luci-app-firewall` |
 | 协议 | `luci-proto-wireguard`（仅 protocol，无 LuCI 应用） |
+| 驱动（仅 Standard） | `configs/Driver.config`：USB 主控 / USB 以太网卡 / USB 存储 / USB 串口、f2fs / squashfs / xfs、`kmod-inet-diag` |
 | 主题 / 语言 | `luci-theme-argon`、`luci-theme-bootstrap`；`en`、`zh-cn` |
 
 已移除（与旁路由无关）：FlClash（sing-box 内核）、PassWall2、SSR Plus、AdGuard Home、SmartDNS、
@@ -94,6 +120,8 @@ MentoHUST、UnblockNeteaseMusic、应用过滤（OAF / AppFilter）、Docker / D
 CIFS / vsftpd / rclone / filebrowser、qBittorrent、USB 打印、DDNS、UPnP、WOL、多拨（mwan3 /
 syncdial）、QoS、Netdata、nlbwmon、onliner、pushbot、serverchan、frpc / nps / n2n、OpenVPN /
 IPSec / SoftEther / ZeroTier、iStore 应用商店、`material` / `netgear` 主题、`zh-tw` 语言。
+
+`configs/Driver.config` 原为上游的「全量 USB 驱动」清单，含 `smartdns` 核心、3G/4G 拨号工具（`comgt` / `qmi-utils` / `umbim` / `uqmi` / `usb-modeswitch`）、iPhone 共享工具（`usbmuxd` 系列）、USB 打印与音频驱动、NFS 内核模块，均与本固件用途无关，已移除；现只保留不依赖用户态也有意义的内核驱动。
 
 > OpenClash 为纯 LuCI 插件，mihomo 内核在**首次启动时联网拉取**。旁路由本身必须能出网（经主路由），否则内核下载会失败。
 
@@ -105,7 +133,7 @@ IPSec / SoftEther / ZeroTier、iStore 应用商店、`material` / `netgear` 主�
 
 ```
 初始化环境 → 拉取 LEDE 源码 → 缓存 → 加载自定义源(configure.sh) → 更新/安装 feeds
-→ 载入机型配置(x86_64.config) → 追加驱动(Driver.config) → 应用插件配置(luci/*.config)
+→ 载入机型配置(x86_64.config) → 追加驱动(Driver.config，仅 Standard) → 应用插件配置(luci/*.config)
 → 拉取插件源码(package.sh) → 编译 → 上传 bin → 打包 Release
 ```
 
@@ -132,8 +160,8 @@ buildroot 对 `.config` 中**未出现**的符号会回落到 LEDE 默认值，�
 └── x86_64Lite.yml           Lite 变体
 
 configs/
-├── Driver.config            USB / 文件系统驱动追加项
-├── x86_64.config            机型配置（内核、根分区、镜像格式）
+├── Driver.config            追加内核驱动，仅 Standard 生效（EXTEND_DRIVER: true）
+├── x86_64.config            目标平台 + 镜像开关，共 6 行（不含根分区）
 └── luci/
     ├── Standard.config      插件配置，根分区 900MB
     └── Lite.config          插件配置，根分区 800MB
@@ -142,7 +170,7 @@ configure.sh                 固件参数：网络、密码、时区、feeds
 package.sh                   插件源码拉取（当前仅 OpenClash）
 ```
 
-`Standard.config` 与 `Lite.config` 当前插件集完全相同，差异只有 `CONFIG_TARGET_ROOTFS_PARTSIZE`。保留两份是为了将来按需分化。
+`Standard.config` 与 `Lite.config` 的插件集逐行相同，仅 `CONFIG_TARGET_ROOTFS_PARTSIZE` 一处数值不同（900 / 800），保留两份是为将来按需分化。两个变体在编译期的真实差异还有 `EXTEND_DRIVER`：Standard 为 `true`，会把 `Driver.config` 追加到 `.config`；Lite 为 `false`，不追加任何驱动。
 
 <br>
 
@@ -153,8 +181,9 @@ package.sh                   插件源码拉取（当前仅 OpenClash）
 | 改管理地址 / 网关 / DNS / 网卡 / 密码 | `configure.sh` 顶部可调参数区 |
 | 增删插件 | `configs/luci/Lite.config` 与 `Standard.config`（两处同改） |
 | 新增需从源码编译的插件 | 在 `package.sh` 追加 `git clone`，并在配置中置 `=y` |
-| 驱动 / 文件系统支持 | `configs/Driver.config` |
-| 根分区大小、镜像格式 | `configs/x86_64.config` 与两份 `luci/*.config` |
+| 驱动 / 文件系统支持 | `configs/Driver.config`（仅 Standard 生效） |
+| 镜像格式（ISO / VMDK 开关） | `configs/x86_64.config` |
+| 根分区大小 | 两份 `configs/luci/*.config` 的 `CONFIG_TARGET_ROOTFS_PARTSIZE` |
 | 编译触发方式 | 对应 `.github/workflows/*.yml` 的 `on:` 段 |
 
 <br>
@@ -173,9 +202,9 @@ on:
 
 1. 仓库 **Actions** 页 → 选择 `x86_64` / `x86_64Lite` → **Run workflow**
 2. 外部调用 `repository_dispatch` 接口
-3. `ActionTrigger.yml` 定时任务（每周）
+3. `ActionTrigger.yml` 定时任务（每月 1/8/15/22/29 日 16:00 UTC）
 
-> Fork 仓库的定时工作流会被 GitHub 自动停用（状态 `disabled_fork`），需在 Actions 页手动 **Enable workflow**，否则周更不会运行。
+> Fork 仓库的定时工作流会被 GitHub 自动停用（状态 `disabled_fork`），需在 Actions 页手动 **Enable workflow**，否则定时构建不会运行。
 
 <br>
 
@@ -183,7 +212,7 @@ on:
 
 | 变体 | 根分区 | 镜像 |
 |---|---|---|
-| `x86_64`（Standard） | 900MB | `ext4-combined` / `squashfs-combined`（含 `.efi` 变体），`.img.gz` |
+| `x86_64`（Standard） | 900MB | `openwrt-x86-64-generic-{ext4,squashfs}-combined{,-efi}.img.gz` |
 | `x86_64Lite`（Lite） | 800MB | 同上 |
 
 `ISO` 与 `VMDK` 镜像已关闭（`configs/x86_64.config` 中 `CONFIG_ISO_IMAGES=n`、`CONFIG_VMDK_IMAGES=n`）。
@@ -194,9 +223,10 @@ on:
 
 ## 注意事项
 
-- **这是旁路由固件，不是主路由**。它不提供 DHCP，终端拿不到它的地址；必须手动把网关/DNS 指向 `192.168.5.111`。
+- **这是旁路由固件，不是主路由**。它不运行 DHCPv4 服务，终端拿不到由它分配的地址；必须手动把网关/DNS 指向 `192.168.5.111`。
 - **默认密码为 `password`**，刷机后请立即修改（或在 `configure.sh` 中替换 `ROOT_PASSWORD_HASH` 后重新编译）。
 - **`eth0` 假设**：多网口 x86 机器的首个网口不一定是 `eth0`。若刷机后无法连通，改 `LAN_DEV` 重新编译。
+- **USB 网卡驱动只在 Standard**：Lite 的 `EXTEND_DRIVER` 为 `false`，不含 `Driver.config` 里的 USB 网卡 / 文件系统驱动。若机器靠 USB 网卡联网，请用 Standard 变体或自行打开该开关。
 - **代理与 DNS**：turboacc 的 PDNSD / DNSFORWARDER / DNSPROXY 子项已关闭，DNS 由 dnsmasq 与 OpenClash 接管，避免三方争抢 53 端口。
 - **内核下载**：OpenClash 首次启动需要联网拉取 mihomo 内核；旁路由必须先能经主路由出网。
 - **无本地编译验证**：所有改动只能通过 Actions 构建验证，本地无 LEDE 源码树。
