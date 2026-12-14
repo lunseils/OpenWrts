@@ -78,13 +78,14 @@
 
 | 项 | 预置值 | 不预置的后果 |
 |---|---|---|
-| `net.ipv4.conf.all/default.send_redirects` | `0` | 单臂形态进出同为 `eth0`，内核会判定「终端可直连主路由」而发 ICMP redirect，终端据此改走主路由，**整段流量绕过旁路由与代理** |
-| `accept_redirects`（IPv4 / IPv6） | `0` | 自身路由表被对端的 redirect 改写 |
-| `net.ipv4.conf.all/default.rp_filter` | `0` | 严格反向路径过滤会把「从 `eth0` 进、路由出口也是 `eth0`」的包判为源地址异常丢弃，而这正是单臂转发 |
+| `net.ipv4.conf.all/default/eth0.send_redirects` | `0` | 单臂形态进出同为 `eth0`，内核会判定「终端可直连主路由」而发 ICMP redirect，终端据此改走主路由，**整段流量绕过旁路由与代理**。`all` 只是新建接口的模板，已存在的 `eth0` 必须单独写接口级 |
+| `accept_redirects`（IPv4 / IPv6，含 `eth0`） | `0` | 自身路由表被对端的 redirect 改写 |
+| `net.ipv4.conf.all/default/eth0.rp_filter` | `0` | 严格反向路径过滤会把「从 `eth0` 进、路由出口也是 `eth0`」的包判为源地址异常丢弃，而这正是单臂转发；内核取 `max(all, 接口)`，接口级必须一并置 0 |
 | `net.ipv4.ip_forward` | `1` | 与 LEDE 默认一致，显式固定以免将来默认值变动 |
-| `net.core.default_qdisc` / `net.ipv4.tcp_congestion_control` | `fq` / `bbr` | 代理长肥管道下吞吐与延迟明显劣化。`sch_fq.ko` 由 `kmod-sched` 提供、`tcp_bbr.ko` 由 `kmod-tcp-bbr` 提供，两者均在 `sysctl` 服务之前加载 |
+| `net.core.default_qdisc` / `net.ipv4.tcp_congestion_control` | `fq` / `bbr` | 代理长肥管道下吞吐与延迟明显劣化。`sch_fq.ko`、`tcp_bbr.ko` 必须列入 `/etc/modules.d/99-tcp-bbr` 才会在 `sysctl`（`START=11`）之前加载，否则写值被内核以 `ENOENT` 拒绝，系统静默留在 `cubic`（详见关键机制第 8 条） |
 | `net.ipv4.ip_local_port_range` | `1024 65535` | 代理高并发时出站端口耗尽 |
-| `net.netfilter.nf_conntrack_max` | `65536` | 连接表写满后新连接被直接丢弃 |
+| `net.netfilter.nf_conntrack_max` | `131072` | 连接表写满后新连接被直接丢弃（2 GB 内存下约占 40 MB） |
+| `net.core.rmem_max` / `wmem_max`、`tcp_rmem` / `tcp_wmem` | `16 MB` 上限 | OpenClash 在内核态与用户态各持一份连接，收发窗口过小时大带宽单流跑不满 |
 | `firewall.flow_offloading` / `flow_offloading_hw` | `0` | flow offload 生效后已建立连接不再经过 netfilter 钩子，OpenClash 的 nft tproxy 规则对这部分连接失效，典型表现是「部分站点时走代理时不走」。fw4 默认即为 `0`，此处显式固定以免上游默认值变更 |
 | `system.ntp.server` | `ntp.aliyun.com`、`cn.pool.ntp.org`、`time.cloudflare.com` | LEDE 默认指向 `*.openwrt.pool.ntp.org`，国内首次校时常超时，订阅下载与证书校验会失败 |
 | `luci.main.lang` | `zh_cn` | 界面默认英文 |
@@ -179,7 +180,7 @@ qm importdisk <vmid> openwrt-x86-64-generic-ext4-combined-efi.img local-lvm
 ### 代理与加速
 
 - **透明代理**：`luci-app-openclash` + mihomo 内核，支持 redirect / tproxy / tun 三种接管；内核在首次启动时联网下载
-- **拥塞控制**：`fq` 队列 + `bbr` 拥塞控制（`kmod-sched` 的 `sch_fq.ko`、`kmod-tcp-bbr` 的 `tcp_bbr.ko`），由编译期 sysctl 与首启脚本双重固定，见「[内核与转发预置](#内核与转发预置)」
+- **拥塞控制**：`fq` 队列 + `bbr` 拥塞控制（`kmod-sched` 的 `sch_fq.ko`、`kmod-tcp-bbr` 的 `tcp_bbr.ko`），由 `/etc/modules.d/99-tcp-bbr` 常驻模块、编译期 sysctl 与首启脚本三重固定，见「[内核与转发预置](#内核与转发预置)」
 - **DNS 单一接管**：解析由 dnsmasq（`dnsmasq-full`）承担、分流劫持由 OpenClash 承担，镜像内不含任何额外 DNS 加速组件，不存在争抢 53 端口
 - **nftables 支撑**：`kmod-nft-nat`、`kmod-nft-tproxy`、`kmod-tun`
 - **FullCone NAT 已具备内核支撑、但未启用**：`kmod-nft-fullcone` 随 `luci-app-openclash` 的依赖进入镜像（manifest 中可见 `6.18.67.2023.05.17~07d93b62-r3`），firewall4 侧补丁也在源码中；`firewall.@defaults[0].fullcone_nat` 保持默认 `0`，需要时在 防火墙 → 常规设置 打开即可，无需重编
@@ -236,7 +237,7 @@ IPSec / SoftEther / ZeroTier、iStore 应用商店、`material` / `netgear` 主�
 → 拉取插件源码(package.sh) → 编译 → 上传 bin → 打包 Release
 ```
 
-七处需要理解的设计：
+八处需要理解的设计：
 
 **1. 旁路由配置为什么放在 `uci-defaults` 而不是改 `config_generate`。**
 现行 LEDE 的 `package/base-files/files/bin/config_generate` 已重构为 `/etc/board.json` 驱动，内部只用 `uci -q batch` 生成配置，**不存在** `set network.lan.xxx` 这类字面行。向该文件末尾 `echo` 追加 `set ...` 只会被 shell 当作内建 `set` 命令执行，永远写不进 UCI。
@@ -251,8 +252,8 @@ buildroot 对 `.config` 中**未出现**的符号会回落到 LEDE 默认值，�
 **4. 构建依赖清单放在仓库内，不引用外部 URL。**
 `Initialization environment` 步骤现在从仓库根目录的 `openwrt-env` 读取 apt 包清单（内容即 LEDE 官方 README 的 Ubuntu 依赖）。此前该步骤用 `curl` 拉取一个远程 raw 地址，而那个地址指向的分支并不存在，请求返回 404，命令替换结果为空，`apt-get install` 在无包名状态下执行——依赖到底有没有装上，日志里看不出来。清单收进仓库后，构建期的外部依赖只剩 `coolsnowwolf/lede` 一处。
 
-**5. 内核参数写 `/etc/sysctl.d/`，不在首启脚本里 `sysctl -w`。**
-`/etc/init.d/sysctl` 是 `START=11`，早于 `network`（`START=20`）。那时 `eth0` 还没创建，所以 `99-bypass-router.conf` 只写 `all` 与 `default`：`default` 是新建接口的模板，`eth0` 注册时自动继承。若在首启脚本里写 `net.ipv4.conf.eth0.send_redirects` 这类接口级键，会因接口不存在而静默失败（`sysctl -e` 也不报错）。文件按文件名排序加载，`99-` 前缀保证覆盖 LEDE 的 `10-default.conf`。
+**5. 内核参数分两处落地：`sysctl.d` 管全局，首启脚本补接口级。**
+`/etc/init.d/sysctl` 是 `START=11`，早于 `network`（`START=20`），文件按名排序加载，`99-` 前缀保证覆盖 LEDE 的 `10-default.conf`。关键在于 `all` / `default` **只决定新建接口的默认值，对已存在的 `eth0` 不追溯**：`send_redirects`、`accept_redirects` 的实际判定只看接口级，`rp_filter` 取 `max(all, 接口)`。所以仅写 `net.ipv4.conf.all.send_redirects=0` 并不能阻止单臂形态下发 redirect——实测 `eth0.send_redirects` 仍为 `1`，终端一旦收到 redirect 就会改走主路由，流量整段绕开本机。`99-bypass-router.conf` 现在显式写入 `net.ipv4.conf.eth0.send_redirects/accept_redirects/rp_filter`（接口名由 `LAN_DEV` 模板替换），首启脚本再兜底一次。
 
 **6. LuCI 运行链在配置里显式写死，不依赖 Kconfig 的 `select` 传播。**
 LEDE 当前的 `luci` 集合 `DEPENDS:=+luci-light +luci-app-package-manager`，正常情况下由 Kconfig 的 `select` 自动拉入整条依赖。但 feeds 里存在一处递归依赖环（`firewall4 ← openwrt-fttr ← fttr-zte-mesh → rpcd ← attendedsysupgrade-common ← luci-app-attendedsysupgrade → luci → firewall → iptables ← passwall`），`make defconfig` 撞到它会以 `recursive dependency detected!` 中止符号求解，`select` 传播出的依赖整段丢失：`CONFIG_PACKAGE_luci=y` 被保留，而 `luci-light`、`luci-app-package-manager`、`uhttpd` 全部回落成 `n`。此时前 13 个编译步骤全绿，直到 `package/install` 才报 `luci-light (no such package)`，前面一小时的编译全部作废。
@@ -261,6 +262,10 @@ LEDE 当前的 `luci` 集合 `DEPENDS:=+luci-light +luci-app-package-manager`，
 **7. 构建期预置 `erofs-utils` 源码，绕开上游失效的下载地址。**
 `tools-y` 里的工具不归 `.config` 管（`tools/Makefile` 写死 `tools-y += erofs-utils`），而 LEDE 的 `tools/erofs-utils/Makefile` 把源指向 `git.kernel.org` 的 cgit 快照：tag 名是 `v1.8.10`，拼出来的文件名却是 `erofs-utils-1.8.10.tar.gz`。cgit 对该 ref 返回 **HTTP 200 + 空响应**，`buildroot` 算出的 sha256 是空文件哈希（`e3b0c442…`），与 `PKG_HASH` 不符；转去 `sources.cdn.openwrt.org` / `sources.openwrt.org` / `mirror2.openwrt.org` 又都是 404，于是 `ERROR: tools/erofs-utils failed to build`。
 `configure.sh` 因此在配置阶段按 tag 从 GitHub 取同一份源码写入 `dl/`——其 sha256 与 Makefile 里的 `PKG_HASH` **完全一致**，`buildroot` 校验通过后不再联网。上游修好 URL 或换版本时该段自动跳过（以 `Makefile` 里是否仍有 `erofs-utils.git/snapshot` 为判据）。先前几轮构建能过，是因为 `dl/` 由 Actions 缓存恢复，源码根本没有联网下载（旧日志里搜不到对 `git.kernel.org` 的请求）；本次 Cache 步骤报 `Cache mode: write`（只写不读，未命中），`dl/` 为空，潜伏问题才暴露出来。`dl/` 现由独立缓存层承接，见[编译加速与缓存](#编译加速与缓存)。
+
+**8. `bbr` 靠 `/etc/modules.d/` 常驻，不是「包里选了就会加载」。**
+`kmod-tcp-bbr` 只负责把 `tcp_bbr.ko` 打进镜像；模块何时加载由 `AUTOLOAD` 决定——内核在**首次使用该拥塞算法时**才拉起它，而 `/etc/init.d/sysctl`（`START=11`）跑在任何 TCP 连接之前。于是写 `net.ipv4.tcp_congestion_control = bbr` 时模块尚不存在，内核返回 `ENOENT`，`sysctl -e` 静默跳过，系统继续用 `cubic`。`default_qdisc = fq` 不受影响（赋值 qdisc 会顺带拉起 `sch_fq`），所以这个错误非常隐蔽：`fq` 生效、`bbr` 不生效，日志里也无线索。
+对策是让模块在 boot 阶段常驻：`configure.sh` 在源码树内写 `package/base-files/files/etc/modules.d/99-tcp-bbr`（内容 `tcp_bbr`、`sch_fq`），`/etc/init.d/boot` 会在 `sysctl` 之前加载；首启脚本再 `modprobe` 一次并回写，作为上游时序变更后的兜底。
 
 <br>
 

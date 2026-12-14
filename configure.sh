@@ -101,12 +101,24 @@ if [ -n "$(uci -q get firewall.@defaults[0])" ]; then
 fi
 
 # --- 队列与拥塞控制：运行期再确认一次 ---
-# /etc/sysctl.d/99-bypass-router.conf 由 /etc/init.d/sysctl（START=11）加载，而
-# sch_fq / tcp_bbr 由 /etc/init.d/boot 的 load_modules 在前一步加载，正常情况下已就绪。
-# 但若上游调整了模块加载时序，那一次写入会被内核拒绝（sysctl -e 静默跳过）。
-# 首启脚本此时模块必然可用，补写一次确保生效；接口未起时亦不影响，值作用于全局。
+# /etc/sysctl.d/99-bypass-router.conf 由 /etc/init.d/sysctl（START=11）加载，早于任何
+# TCP 连接。而 kmod 的 AUTOLOAD 只在首次使用该特性时才拉起模块，此时尚未加载，
+# 写 tcp_congestion_control=bbr 会被内核以 ENOENT 拒绝（sysctl -e 静默跳过），
+# 实测结果就是 default_qdisc=fq 生效而拥塞控制仍停在 cubic。
+# 因此模块必须常驻：源码树内写 /etc/modules.d/99-tcp-bbr，由 boot 阶段加载。
+# 此处再 modprobe 一次并回写，作为时序变更后的兜底。
+modprobe tcp_bbr 2>/dev/null
+modprobe sch_fq 2>/dev/null
 sysctl -w net.core.default_qdisc=fq >/dev/null 2>&1
 sysctl -w net.ipv4.tcp_congestion_control=bbr >/dev/null 2>&1
+
+# --- 接口级 redirect / rp_filter 兜底 ---
+# send_redirects、accept_redirects 的 all 只是"新建接口的默认值"，
+# 对已存在的网卡不追溯生效。单臂形态下 eth0 一旦发 redirect，终端就会改走主路由，
+# 流量整段绕过本机与代理，故必须对接口本身再写一次。
+for _k in send_redirects accept_redirects rp_filter; do
+	sysctl -w "net.ipv4.conf.@LAN_DEV@.${_k}=0" >/dev/null 2>&1
+done
 
 # --- 界面默认中文 ---
 if [ -n "$(uci -q get luci.main)" ]; then
@@ -151,28 +163,33 @@ cat > "$SYSCTL_FILE" <<'SYSCTL_EOF'
 # 1) 不向终端发 ICMP 重定向
 #    单臂形态进出同为 eth0，内核会判定"终端可直连主路由"而发 redirect，
 #    终端据此改走主路由，流量整段绕过旁路由与代理。必须关闭。
+#    all 只作用于新建接口的默认值，已存在的 eth0 需单独写接口级（@LAN_DEV@）。
 net.ipv4.conf.all.send_redirects = 0
 net.ipv4.conf.default.send_redirects = 0
+net.ipv4.conf.@LAN_DEV@.send_redirects = 0
 
 # 2) 不接受 ICMP 重定向，避免自身路由表被对端改写
 net.ipv4.conf.all.accept_redirects = 0
 net.ipv4.conf.default.accept_redirects = 0
+net.ipv4.conf.@LAN_DEV@.accept_redirects = 0
 net.ipv6.conf.all.accept_redirects = 0
 net.ipv6.conf.default.accept_redirects = 0
 
 # 3) 关闭反向路径过滤
 #    rp_filter=1 时，从 eth0 进入而路由出口也是 eth0 的包会被判为源地址异常并丢弃，
-#    而这正是单臂旁路由的常规转发形态。
+#    而这正是单臂旁路由的常规转发形态。内核取 max(all, 接口级)，接口级必须一并置 0。
 net.ipv4.conf.all.rp_filter = 0
 net.ipv4.conf.default.rp_filter = 0
+net.ipv4.conf.@LAN_DEV@.rp_filter = 0
 
 # 4) 转发（与 10-default.conf 一致，显式固定）
 net.ipv4.ip_forward = 1
 
 # 5) 拥塞控制与队列
-#    sch_fq.ko 由 kmod-sched 提供（AUTOLOAD 73），tcp_bbr.ko 由 kmod-tcp-bbr 提供，
-#    均由 /etc/init.d/boot 的 load_modules 在 sysctl（START=11）之前加载。
-#    首启脚本另有一次 sysctl -w 兜底，防止上游调整加载时序后这两项静默失效。
+#    sch_fq.ko 由 kmod-sched 提供，tcp_bbr.ko 由 kmod-tcp-bbr 提供。
+#    仅"选中"这两个包不等于模块会被加载：kmod 的 AUTOLOAD 只在首次使用该特性时触发，
+#    而 sysctl（START=11）跑在任何 TCP 连接之前。因此固件内固定放置
+#    /etc/modules.d/99-tcp-bbr，由 /etc/init.d/boot 在 sysctl 之前显式加载。
 net.core.default_qdisc = fq
 net.ipv4.tcp_congestion_control = bbr
 net.ipv4.tcp_fastopen = 3
@@ -180,8 +197,25 @@ net.ipv4.tcp_slow_start_after_idle = 0
 
 # 6) 代理场景的出站连接规模
 net.ipv4.ip_local_port_range = 1024 65535
-net.netfilter.nf_conntrack_max = 65536
+net.netfilter.nf_conntrack_max = 131072
+
+# 7) 套接字缓冲区
+#    转发本身不占 socket 缓冲，但 OpenClash 在内核态与用户态各持一份连接，
+#    大带宽单流（BDP 高）需要更大的收发窗口才能跑满链路。
+net.core.rmem_max = 16777216
+net.core.wmem_max = 16777216
+net.ipv4.tcp_rmem = 4096 131072 16777216
+net.ipv4.tcp_wmem = 4096 65536 16777216
 SYSCTL_EOF
+
+# SYSCTL_FILE 用引号 heredoc 写入（保留 $ 与反引号原样），变量占位符在此替换
+sed -i "s|@LAN_DEV@|${LAN_DEV}|g" "$SYSCTL_FILE"
+
+# 4b. 模块常驻清单
+#     见上方第 5 段说明：不落这个文件，bbr 在首启时必然写不进去
+MODULES_D='package/base-files/files/etc/modules.d'
+mkdir -p "$MODULES_D"
+printf 'tcp_bbr\nsch_fq\n' > "$MODULES_D/99-tcp-bbr"
 
 # 5. 软件源：剔除旁路由用不到的 feed
 #    按 feed 名匹配，而非整行匹配：LEDE 自带源存在同名条目但 URL 可能不同
