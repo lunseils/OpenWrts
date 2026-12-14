@@ -31,12 +31,14 @@
 |---|---|
 | 定位 | 单臂旁路由（旁路网关），部署在主路由与终端之间或旁挂 |
 | 平台 | 仅 `x86_64`，两个变体：`x86_64`（Standard）与 `x86_64Lite`（Lite） |
-| 上游源码 | [coolsnowwolf/lede](https://github.com/coolsnowwolf/lede) |
+| 源码 | 唯一来源 [coolsnowwolf/lede](https://github.com/coolsnowwolf/lede)，本仓库独立维护 |
 | 代理方案 | OpenClash（mihomo 内核），唯一代理入口 |
 | 不启用 | DHCPv4 服务、RA 通告、DHCPv6 应答、NDP 代理、IPv6 前缀委派；无 WAN 接口，不做 PPPoE 拨号 |
 | 已裁剪 | 树莓派、Rockchip（NanoPi / Orange Pi）等非 x86 机型的工作流与配置 |
 
-与上游 [bigbugcc/OpenWrts](https://github.com/bigbugcc/OpenWrts) 的差异：
+本仓库**独立维护**：源码只从 `coolsnowwolf/lede` 拉取，构建依赖清单、插件配置、网络参数、工作流全部自带，不从任何派生仓库同步，也不需要其分支存在。
+
+相对通用软路由固件的取舍：
 
 1. **只保留 x86_64**，其余机型工作流与 `configs/*.config` 已删除；
 2. **网络参数改为旁路由模型**（静态地址 + 指向主路由的网关/DNS + 关闭全部 DHCP 与 IPv6 分配）；
@@ -191,7 +193,7 @@ qm importdisk <vmid> openwrt-x86-64-generic-ext4-combined-efi.img local-lvm
 
 - 主题仅 `luci-theme-argon` 与 `luci-theme-bootstrap`；语言仅 `en` 与 `zh-cn`
 - 镜像仅 ext4 与 squashfs 的 combined（含 EFI 变体），ISO 与 VMDK 关闭
-- 自动构建：`cron '0 16 */7 * *'`，即每月 1/8/15/22/29 日 16:00 UTC（北京时间次日 00:00），由 `bigbugcc/ActionBot` 派发 `repository_dispatch`；Release 保留最近 18 个
+- 自动构建：`cron '0 16 */7 * *'`，即每月 1/8/15/22/29 日 16:00 UTC（北京时间次日 00:00）。`ActionTrigger.yml` 用仓库自带 `GITHUB_TOKEN` 直接调 `workflow_dispatch` API 触发两个变体，不依赖任何外部触发服务；Release 保留最近 18 个，历史运行记录每个工作流保留最近 1 条
 
 <br>
 
@@ -363,14 +365,16 @@ env:
 
 ## 版权说明
 
-本项目基于 [bigbugcc/OpenWrts](https://github.com/bigbugcc/OpenWrts) 修改，遵循 MIT 授权许可，详情见 [LICENSE](https://github.com/lunseils/OpenWrts/blob/main/LICENSE)。
+本仓库为**独立项目**，遵循 MIT 授权许可，详情见 [LICENSE](https://github.com/lunseils/OpenWrts/blob/main/LICENSE)。构建期的源码来源只有 [coolsnowwolf/lede](https://github.com/coolsnowwolf/lede) 一处，配置、插件清单、依赖清单与工作流均在本仓库内自持。
 
-上游与依赖：
+依赖与致谢：
 
-- [P3TERX/Actions-OpenWrt](https://github.com/P3TERX/Actions-OpenWrt)
-- [coolsnowwolf/lede](https://github.com/coolsnowwolf/lede)
-- [vernesong/OpenClash](https://github.com/vernesong/OpenClash)
-- [jerrykuku/luci-theme-argon](https://github.com/jerrykuku/luci-theme-argon)
+- [coolsnowwolf/lede](https://github.com/coolsnowwolf/lede) — 固件源码，构建时 `git clone`
+- [vernesong/OpenClash](https://github.com/vernesong/OpenClash) — 插件源码，由 `package.sh` 拉取
+- [jerrykuku/luci-theme-argon](https://github.com/jerrykuku/luci-theme-argon) — 主题，经 LEDE feeds 引入
+- [stupidloud/cachewrtbuild](https://github.com/stupidloud/cachewrtbuild) — ccache 缓存
+- [dev-drprasad/delete-older-releases](https://github.com/dev-drprasad/delete-older-releases) — Release 清理
+- 工作流骨架早期参考 [P3TERX/Actions-OpenWrt](https://github.com/P3TERX/Actions-OpenWrt)
 
 <!-- links -->
 [issues-shield]: https://img.shields.io/github/issues/lunseils/OpenWrts?style=flat-square
