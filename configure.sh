@@ -104,13 +104,23 @@ sed -i \
 chmod 755 "$UCI_DEFAULTS"
 
 # 4. 软件源（幂等追加）
+#    按 feed 名判重，而非整行匹配：LEDE 自带源可能已存在同名条目但 URL 不同
+#    （如 helloworld 自带 .git 后缀），整行比较会漏判并在 update 时报
+#    "Duplicate feed name 'xxx'" 而中断编译。
 add_feed() {
-	grep -qxF "$1" feeds.conf.default 2>/dev/null || printf '%s\n' "$1" >> feeds.conf.default
+	_feed_name="$1"
+	_feed_line="$2"
+	if grep -qE "^[[:space:]]*src-(git-full|git|branch|link)[[:space:]]+${_feed_name}([[:space:]]|$)" feeds.conf.default 2>/dev/null; then
+		echo "    feeds: ${_feed_name} 已存在，保留原有条目"
+	else
+		printf '%s\n' "$_feed_line" >> feeds.conf.default
+		echo "    feeds: 追加 ${_feed_name}"
+	fi
 }
 
-add_feed 'src-git helloworld https://github.com/fw876/helloworld'
-add_feed 'src-git passwall_packages https://github.com/Openwrt-Passwall/openwrt-passwall-packages.git;main'
-add_feed 'src-git passwall2 https://github.com/Openwrt-Passwall/openwrt-passwall2.git;main'
-add_feed 'src-git istore https://github.com/linkease/istore;main'
+add_feed helloworld 'src-git helloworld https://github.com/fw876/helloworld'
+add_feed passwall_packages 'src-git passwall_packages https://github.com/Openwrt-Passwall/openwrt-passwall-packages.git;main'
+add_feed passwall2 'src-git passwall2 https://github.com/Openwrt-Passwall/openwrt-passwall2.git;main'
+add_feed istore 'src-git istore https://github.com/linkease/istore;main'
 
 echo "==> 旁路由配置完成"
