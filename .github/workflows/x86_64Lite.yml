@@ -34,7 +34,7 @@ jobs:
       run: |
         sudo rm -rf /etc/apt/sources.list.d/* 
         sudo -E apt-get -qq update
-        sudo -E apt-get -qq install $(curl -fsSL https://raw.githubusercontent.com/bigbugcc/openwrts/master/openwrt-env) musl-tools
+        sudo -E apt-get -qq install $(curl -fsSL https://raw.githubusercontent.com/bigbugcc/openwrts/master/openwrt-env)
         sudo -E apt-get -qq autoremove --purge
         sudo -E apt-get -qq clean
         sudo timedatectl set-timezone "$TZ"
@@ -54,15 +54,6 @@ jobs:
           ccache: 'true'
           mixkey: 'x86'
           prefix: 'openwrt'
-
-    # FlClash 的 flclash-api 由本流程交叉编译（上游仓库不提供二进制）
-    - name: 安装 Rust 工具链
-      run: |
-        curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
-        . "$HOME/.cargo/env"
-        rustup target add x86_64-unknown-linux-musl
-        echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-        cargo --version && musl-gcc --version | head -1
 
     - name: 加载自定义源配置
       run: |
