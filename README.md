@@ -325,6 +325,19 @@ on:
 
 根分区大小由 `CONFIG_TARGET_ROOTFS_PARTSIZE` 决定（Standard 900 / Lite 800）。若需要更大的可用空间，在 `configs/luci/*.config` 中调大该值后重新编译，而不是刷机后再扩容。
 
+### Release 发布权限
+
+发布步骤（`softprops/action-gh-release`）要写 Release，需要 `contents: write`。两个编译工作流都已显式声明：
+
+```yaml
+permissions:
+  contents: write
+```
+
+此前缺这段，当仓库的 workflow 默认权限为只读时，编译全部通过、只在上传阶段以 `GitHub release failed with status: 403` 失败（重试后 `##[error]Too many retries`）。**这属于发布失败而非编译失败**：镜像当时已经生成，`Upload firmware to release` 之前的步骤全为 success，产物仍可在该次运行的 Artifacts 里取到。
+
+token 写作 `${{ secrets.RELEASE_TOKEN || secrets.GITHUB_TOKEN }}`：仓库里配了 PAT（`RELEASE_TOKEN`）就用它，没配则回落到内置 `GITHUB_TOKEN`。若声明了 `permissions` 仍报 403，检查 Settings → Actions → General → Workflow permissions 是否为「Read and write permissions」，以及组织策略是否禁止 workflow 自行提权。
+
 ### 两个变体怎么选
 
 插件集逐行相同，固件功能没有差别，**唯一实质差异是驱动**：
@@ -355,7 +368,8 @@ env:
 - **`eth0` 假设**：多网口 x86 机器的首个网口不一定是 `eth0`。若刷机后无法连通，改 `LAN_DEV` 重新编译。
 - **Lite 变体不含 USB 驱动**：`EXTEND_DRIVER` 为 `false`，`configs/Driver.config` 完全不会追加到 `.config`。靠 USB 网卡 / USB 存储联网或取数据的机器请刷 Standard；已刷 Lite 的机器若需补驱动，只能改开关重新编译，装 ipk 逐项补齐不现实（涉及 20 余个内核模块）。
 - **代理与 DNS**：turboacc 的 PDNSD / DNSFORWARDER / DNSPROXY 子项已关闭，DNS 由 dnsmasq 与 OpenClash 接管，避免三方争抢 53 端口。
-- **不要重开 Flow Offload / SFE**：在 LuCI → Turbo ACC 里打开「软件流量分载」或「SFE」后，OpenClash 会出现「部分站点不走代理」——flow offload 让已建立连接绕过 netfilter 钩子，tproxy 规则不再命中。BBR 可以保留，它和 tproxy 不冲突。
+- **不要在 Turbo ACC 里重开 Flow Offload / SFE**：在 LuCI → Turbo ACC 里打开「软件流量分载」或「SFE」后，OpenClash 会出现「部分站点不走代理」——flow offload 让已建立连接绕过 netfilter 钩子，tproxy 规则不再命中。BBR 可以保留，它和 tproxy 不冲突。
+- **Release 403 不是编译失败**：日志里出现 `GitHub release failed with status: 403` / `Too many retries` 时，编译与打包其实都已完成，去该次运行的 Artifacts 下载即可；修复方式见「[Release 发布权限](#release-发布权限)」。
 - **PVE 下务必关闭网卡防火墙**：VM 网卡勾选 Firewall 后，PVE 会用 nftables 过滤该 VM 的转发流量，表现为「管理页能打开、终端却上不了网」。
 - **PVE 网卡模型默认是 E1000，建议改成 VirtIO**：PVE 新建虚拟机默认选 Intel E1000（模拟 82540EM），吞吐与小包转发都受模拟层拖累。旁路由要转发全网流量，应改为 VirtIO 并把 Multiqueue 设为 vCPU 数；改模型不用重编固件，两者在单网卡下都注册为 `eth0`。
 - **内核下载**：OpenClash 首次启动需要联网拉取 mihomo 内核；旁路由必须先能经主路由出网。
