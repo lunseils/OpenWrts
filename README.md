@@ -388,7 +388,7 @@ env:
 ## 注意事项
 
 - **这是旁路由固件，不是主路由**。它不运行 DHCPv4 服务，终端拿不到由它分配的地址；必须手动把网关/DNS 指向 `192.168.5.111`。
-- **默认 root 密码为 `password`**（2026-12-15 起统一为这一国际惯例值；此前的历史哈希明文是另一串，README 曾误记为 `password`，现已名实相符）。哈希格式为 `$6$`（SHA-512），已在目标机 musl `crypt` 上实测可登录，不再是可秒破的 `$1$` MD5。**这是公开发布的默认值，刷机后第一件事就是改**：在 LuCI「系统 → 管理权」改，或配仓库 **Settings → Secrets → Actions → `ROOT_PASSWORD_HASH`**（`openssl passwd -6 '你的密码'` 生成），两个工作流会在执行 `configure.sh` 前替换该行，不改代码即可换密码。构建期会校验 `/etc/shadow` 的 root 字段与 `ROOT_PASSWORD_HASH` 一致且非空——否则 `sed` 未命中时固件会以**空密码**出厂。
+- **默认 root 密码为 `password`**哈希格式为 `$6$`（SHA-512），已在目标机 musl `crypt` 上实测可登录，不再是可秒破的 `$1$` MD5。**这是公开发布的默认值，刷机后第一件事就是改**：在 LuCI「系统 → 管理权」改，或配仓库 **Settings → Secrets → Actions → `ROOT_PASSWORD_HASH`**（`openssl passwd -6 '你的密码'` 生成），两个工作流会在执行 `configure.sh` 前替换该行，不改代码即可换密码。构建期会校验 `/etc/shadow` 的 root 字段与 `ROOT_PASSWORD_HASH` 一致且非空——否则 `sed` 未命中时固件会以**空密码**出厂。
 - **`eth0` 假设**：多网口 x86 机器的首个网口不一定是 `eth0`。若刷机后无法连通，改 `LAN_DEV` 重新编译。
 - **Lite 变体不含 USB 驱动**：`EXTEND_DRIVER` 为 `false`，`configs/Driver.config` 完全不会追加到 `.config`。靠 USB 网卡 / USB 存储联网或取数据的机器请刷 Standard；已刷 Lite 的机器若需补驱动，只能改开关重新编译，装 ipk 逐项补齐不现实（涉及 20 余个内核模块）。
 - **代理与 DNS**：DNS 由 dnsmasq 与 OpenClash 接管，镜像内没有第三方 DNS 加速组件，不存在三方争抢 53 端口。
