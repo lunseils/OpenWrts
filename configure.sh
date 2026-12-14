@@ -121,6 +121,6 @@ add_feed() {
 add_feed helloworld 'src-git helloworld https://github.com/fw876/helloworld'
 add_feed passwall_packages 'src-git passwall_packages https://github.com/Openwrt-Passwall/openwrt-passwall-packages.git;main'
 add_feed passwall2 'src-git passwall2 https://github.com/Openwrt-Passwall/openwrt-passwall2.git;main'
-add_feed istore 'src-git istore https://github.com/linkease/istore;main'
+# iStore 应用商店已移除：不再拉取其 feed，避免无谓的源同步耗时
 
 echo "==> 旁路由配置完成"
