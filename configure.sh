@@ -92,6 +92,12 @@ UCI_EOF
 # odhcpd 不接管 DHCPv4（固件默认 0，此处显式固定，避免上游默认变更后旁路由抢答）
 [ -n "$(uci -q get dhcp.odhcpd)" ] && uci -q set dhcp.odhcpd.maindhcp='0'
 
+# --- 守卫开关：guard.ipv6=1 时守卫不再强制关闭 RA/DHCPv6/NDP ---
+# 放 /etc/config 下，sysupgrade 保留配置时开关与用户改过的 IPv6 设置一起存活。
+[ -f /etc/config/bypass ] || touch /etc/config/bypass
+[ -n "$(uci -q get bypass.guard)" ] || uci -q set bypass.guard='guard'
+[ -n "$(uci -q get bypass.guard.ipv6)" ] || uci -q set bypass.guard.ipv6='0'
+
 # --- 时区与本地化时间（影响日志、证书校验）---
 uci -q batch <<-UCI_EOF
 	set system.@system[0].timezone='CST-8'
@@ -148,6 +154,7 @@ fi
 uci commit network
 uci commit dhcp
 uci commit system
+uci commit bypass
 
 # --- 固化守卫：注册开机启动链接 ---
 # 首启脚本只跑一次，而 sysupgrade 保留配置、或在 LuCI 里误改，都会让 DHCP/RA/offload
@@ -183,18 +190,27 @@ cat > "$GUARD_FILE" <<'GUARD_EOF'
 START=18
 
 start() {
-	local changed=0 opt dev
+	local changed=0 opt dev allow6=0
 
-	# --- DHCP：IPv4 与 IPv6 一律不由本机提供 ---
+	# --- IPv6 分发的逃生开关 ---
+	# 本固件当前定位是纯 IPv4 旁路由（不发 RA）。将来要启用 IPv6 时，把
+	# /etc/config/bypass 的 guard.ipv6 设为 1，守卫就只保留 DHCPv4 与 offload 的纠正，
+	# 不再改写 ra / dhcpv6 / ndp，用户在 LuCI 或命令行改的 IPv6 配置能持久保留。
+	# 放在 /etc/config 下而非标记文件，是为了跟随 sysupgrade 的配置保留白名单。
+	[ "$(uci -q get bypass.guard.ipv6)" = "1" ] && allow6=1
+
+	# --- DHCP：IPv4 一律不由本机提供 ---
 	# ignore 与 dhcpv4 必须同时为关闭态：
 	#   ignore='1'         → dnsmasq 对该接口加 --no-dhcp-interface
 	#   dhcpv4='disabled'  → 24.10 的显式模式字段，决定 --dhcp-range 是否生成、LuCI 显示什么
 	# 只写 ignore 时，实际不应答但界面显示「服务器」，用户再保存一次就可能把 ignore 顶掉。
 	[ "$(uci -q get dhcp.lan.ignore)" = "1" ] || { uci -q set dhcp.lan.ignore='1'; changed=1; }
 	[ "$(uci -q get dhcp.lan.dhcpv4)" = "disabled" ] || { uci -q set dhcp.lan.dhcpv4='disabled'; changed=1; }
-	[ "$(uci -q get dhcp.lan.ra)" = "disabled" ] || { uci -q set dhcp.lan.ra='disabled'; changed=1; }
-	[ "$(uci -q get dhcp.lan.dhcpv6)" = "disabled" ] || { uci -q set dhcp.lan.dhcpv6='disabled'; changed=1; }
-	[ "$(uci -q get dhcp.lan.ndp)" = "disabled" ] || { uci -q set dhcp.lan.ndp='disabled'; changed=1; }
+	if [ "$allow6" = "0" ]; then
+		[ "$(uci -q get dhcp.lan.ra)" = "disabled" ] || { uci -q set dhcp.lan.ra='disabled'; changed=1; }
+		[ "$(uci -q get dhcp.lan.dhcpv6)" = "disabled" ] || { uci -q set dhcp.lan.dhcpv6='disabled'; changed=1; }
+		[ "$(uci -q get dhcp.lan.ndp)" = "disabled" ] || { uci -q set dhcp.lan.ndp='disabled'; changed=1; }
+	fi
 	if [ -n "$(uci -q get dhcp.odhcpd)" ] && [ "$(uci -q get dhcp.odhcpd.maindhcp)" != "0" ]; then
 		uci -q set dhcp.odhcpd.maindhcp='0'
 		changed=1

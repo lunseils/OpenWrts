@@ -58,7 +58,7 @@
 | DNS | `192.168.5.1`（交主路由解析，避免 DNS 泄漏） | `configure.sh` 顶部 `LAN_DNS` |
 | 用户名 / 密码 | `root` / `password` | `configure.sh` 顶部 `ROOT_PASSWORD_HASH` |
 | DHCPv4 | 关闭（`dhcp.lan.ignore=1` + `dhcp.lan.dhcpv4=disabled`，两者缺一都会让 LuCI 显示成「服务器」） | `configure.sh` 首启脚本 |
-| IPv6 | 不发 RA、不响应 DHCPv6、不做 NDP 代理、不分配前缀 | — |
+| IPv6 | 默认不分发：不发 RA、不响应 DHCPv6、不做 NDP 代理（`bypass.guard.ipv6=1` 可放开） | — |
 | 时区 | `CST-8` / `Asia/Shanghai` | `configure.sh` |
 | Flow Offload / SFE | 关闭（会绕过 tproxy，见下） | `configure.sh` 预置段 + 守卫 |
 | 拥塞控制 | `bbr` + `fq` 队列 | 同上 |
@@ -171,7 +171,7 @@ qm importdisk <vmid> openwrt-x86-64-generic-ext4-combined-efi.img local-lvm
 | 接口 | LAN 直接绑 `eth0`（`network.lan.device`），无 `br-lan` 桥接；**不存在 WAN 接口** |
 | 地址 | 静态 `192.168.5.111/24`，网关与 DNS 均指向主路由 `192.168.5.1` |
 | DHCPv4 | 关闭，需**两个字段同时写**：`dhcp.lan.ignore=1`（dnsmasq 加 `--no-dhcp-interface`）与 `dhcp.lan.dhcpv4=disabled`（24.10 起的显式模式，决定 `--dhcp-range` 是否生成及 LuCI 显示）。只写前者时实际不应答、但界面仍显示「服务器」 |
-| IPv6 | `ra=disabled`、`dhcpv6=disabled`、`ndp=disabled`、`delegate=0`；协议栈保留（`CONFIG_IPV6=y`），不做地址分配 |
+| IPv6 | 默认不分发：`ra=disabled`、`dhcpv6=disabled`、`ndp=disabled`、`delegate=0`；协议栈保留（`CONFIG_IPV6=y`）与 `odhcpd` 保留，将来要做 IPv6 旁路由时把 `bypass.guard.ipv6` 设为 `1` 再改 `dhcp.lan` 的三项即可（见第 9 条） |
 | odhcpd | `maindhcp=0`，不接管 DHCPv4 |
 | 生效方式 | 首启由 `/etc/uci-defaults/99-bypass-router` 写入（执行后自动删除）；此后每次启动由 `/etc/init.d/bypass-guard`（`START=18`）纠正，见[编译流程与关键机制](#编译流程与关键机制)第 9 条 |
 
@@ -269,6 +269,13 @@ LEDE 当前的 `luci` 集合 `DEPENDS:=+luci-light +luci-app-package-manager`，
 **9. 关闭 DHCP 不能只写 `ignore`，且必须在每次启动复核。**
 24.10 起，接口 DHCP 多了一个显式字段 `dhcpv4`（`server` / `relay` / `disabled`，缺省 `server`）。它与旧的 `ignore` 是两条独立路径：`ignore=1` 让 `dnsmasq` 给该接口加 `--no-dhcp-interface` 并直接 `return`，不再生成 `--dhcp-range`；`dhcpv4=disabled` 则只抑制 `--dhcp-range`。**只写 `ignore` 时，实际不会分配地址，但 LuCI 的「DHCPv4 模式」仍显示「服务器」**——用户在界面上看到的就是「DHCP 开着」，且他一旦点了保存，LuCI 会按当前表单回写 `dhcpv4`，`ignore` 可能被一并覆盖，DHCP 真正复活。所以两个字段必须同时写，地址池字段（`start` / `limit` / `leasetime`）一并删除。
 另一层问题在于**时机**：`uci-defaults` 只在首次启动执行一次。升级时保留 `/etc/config`、或在 LuCI 里误改，配置不会自己纠回。因此 `configure.sh` 另生成 `/etc/init.d/bypass-guard`（`START=18`，晚于 `sysctl` 的 11、早于 `dnsmasq` 的 19 与 `network` 的 20），每次启动检查 DHCPv4/DHCPv6/RA/NDP/NDP 代理、`odhcpd.maindhcp`、`flow_offloading`，不符即改写并 `commit`，同时重写 `bbr`/`fq` 与接口级 `send_redirects`/`rp_filter`。首启脚本末尾执行 `bypass-guard enable` 建立 `S18` 链接。守卫只纠正上述固定项，幂等：值已正确时不写配置、不打日志。
+守卫另留了一个逃生开关：`/etc/config/bypass` 里 `guard.ipv6=1` 时，它不再改写 `ra` / `dhcpv6` / `ndp`，只保留 DHCPv4 与 offload 的纠正。将来启用 IPv6 分发时按这个顺序做即可，配置不会被下次重启打回：
+
+```sh
+uci set bypass.guard.ipv6='1'
+uci commit bypass
+# 之后按需设置 dhcp.lan.ra / dhcpv6 / ndp（如 ra=server、dhcpv6=server、ndp=relay）
+```
 
 <br>
 
