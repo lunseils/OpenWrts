@@ -135,7 +135,7 @@ jobs:
                    CONFIG_PACKAGE_luci-app-firewall CONFIG_PACKAGE_luci-theme-bootstrap \
                    CONFIG_PACKAGE_luci-app-openclash CONFIG_PACKAGE_kmod-nft-tproxy \
                    CONFIG_PACKAGE_kmod-tun CONFIG_PACKAGE_luci-app-vlmcsd \
-                   CONFIG_PACKAGE_kmod-e1000 CONFIG_PACKAGE_kmod-sched \
+                   CONFIG_PACKAGE_kmod-sched \
                    CONFIG_PACKAGE_kmod-tcp-bbr; do
           grep -qx "$sym=y" .config || missing="$missing $sym"
         done
@@ -149,6 +149,12 @@ jobs:
           || { echo "::error::CONFIG_TARGET_ROOTFS_EXT4FS 未关闭（可能被 defconfig 回填）"; exit 1; }
         grep -qx 'CONFIG_TARGET_ROOTFS_SQUASHFS=y' .config \
           || { echo "::error::CONFIG_TARGET_ROOTFS_SQUASHFS 未启用"; exit 1; }
+        # 网卡：默认模型为 VirtIO。上游 x86/64 内核配置必须内置 virtio_net，
+        # 且不再打包 kmod-e1000（E1000 兼容兜底已移除，避免与默认模型混淆）。
+        grep -rq '^CONFIG_VIRTIO_NET=y' target/linux/x86/ \
+          || { echo "::error::上游 x86 内核配置缺少 CONFIG_VIRTIO_NET=y（VirtIO 网卡不可用）"; exit 1; }
+        grep -qx '# CONFIG_PACKAGE_kmod-e1000 is not set' .config \
+          || { echo "::error::CONFIG_PACKAGE_kmod-e1000 未关闭（默认网卡应为 VirtIO）"; exit 1; }
 
     - name: 下载源码依赖
       id: package
@@ -216,6 +222,7 @@ jobs:
           echo '**旁路由定位**：管理地址 `192.168.5.111`，上游网关与 DNS 为 `192.168.5.1`；本机不提供 DHCPv4 / DHCPv6 / RA，终端需手动把网关与 DNS 指到旁路由。'
           echo
           echo '**镜像**：仅 squashfs（`-combined` BIOS 引导、`-combined-efi` UEFI 引导、`-rootfs` 纯根文件系统），ext4 与 ISO / VMDK 已关闭。'
+          echo '**网卡**：默认 VirtIO（`virtio_net`，内核内置）；已移除 E1000 兼容驱动，PVE 虚拟机网卡模型请选 VirtIO (paravirtualized)。'
           echo
           echo "安装步骤、预置参数与已知限制见 README：https://github.com/${{ github.repository }}/blob/main/README.md"
         } >> release.txt

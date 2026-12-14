@@ -54,6 +54,7 @@
 |---|---|---|
 | 管理地址 | `192.168.5.111/24` | `configure.sh` 顶部 `LAN_IP` |
 | 绑定的物理网卡 | `eth0` | `configure.sh` 顶部 `LAN_DEV` |
+| 默认网卡模型 | VirtIO（`virtio_net` 内核内置；PVE 选 **VirtIO (paravirtualized)**，已移除 E1000 兼容驱动） | `configs/luci/*.config` 网卡驱动段 + 两个工作流断言 |
 | 上游网关 | `192.168.5.1` | `configure.sh` 顶部 `LAN_GATEWAY` |
 | DNS | `192.168.5.1`（交主路由解析，避免 DNS 泄漏） | `configure.sh` 顶部 `LAN_DNS` |
 | 用户名 / 密码 | `root` / `password`（`$6$` SHA-512 哈希，刷机后请立即修改） | `configure.sh` 顶部 `ROOT_PASSWORD_HASH` 或仓库 Secret 同名项 |
@@ -102,10 +103,10 @@
 
 | 模型 | 驱动 | 固件内来源 | 建议 |
 |---|---|---|---|
-| **VirtIO（半虚拟化）** | `virtio_net` | 内核内置（`target/linux/x86/64/config-6.*` 中 `CONFIG_VIRTIO_NET=y`） | **首选** |
+| **VirtIO（半虚拟化）** | `virtio_net` | 内核内置（`target/linux/x86/64/config-6.*` 中 `CONFIG_VIRTIO_NET=y`） | **默认与首选** |
 | VMware vmxnet3 | `vmxnet3` | 内核内置（`CONFIG_VMXNET3=y`） | 可用，次选 |
 | Intel E1000e | `e1000e` | x86 的 `DEFAULT_PACKAGES` 已含 `kmod-e1000e` | 可用（PCIe 82574） |
-| Intel E1000 | `e1000` | 由 `CONFIG_PACKAGE_kmod-e1000=y` 提供 | 仅作兼容兜底 |
+| Intel E1000 | `e1000` | **未打包**（`CONFIG_PACKAGE_kmod-e1000` 已关闭） | 不可用；PVE 默认 E1000 模型需先改 VirtIO |
 
 旁路由承担的是**全部内网终端的转发**，网卡的小包吞吐与宿主 CPU 占用直接决定体验，所以这个选择是有实际差别的，不是「都能用」的无差别项：
 
@@ -121,13 +122,13 @@
 
 E1000 唯一的优势是「任何系统都能识别」的极端兼容性，而 OpenWrt/LEDE 内核原生内置 `virtio_net`，这项优势在这里没有价值。旁路由上还叠加了 OpenClash 的 tproxy + 用户态转发，CPU 开销本就高于纯路由，网卡再走模拟层会在高负载时放大抖动。
 
-> **E1000 这一行是必须留意的坑。** x86 默认包只含 `kmod-e1000e`（PCIe 82574），不含 `kmod-e1000`（PCI 82540EM），而 PVE 的 E1000 模型仿真的正是 82540EM。若缺少 `kmod-e1000`，开机后 `ip link` 只有 `lo`、没有任何网口，管理页打不开且无报错——不是网络配置错了，是驱动不存在。本仓库已在两份 `luci/*.config` 中显式选入该包，属于「万一只能用 E1000」的保险，正常部署请用 VirtIO。
+> **本固件的默认网卡是 VirtIO，已移除 E1000 兼容兜底。** 两份 `luci/*.config` 不再选入 `CONFIG_PACKAGE_kmod-e1000`（改为 `is not set`），两个工作流在编译前断言上游 `target/linux/x86/` 内核配置含 `CONFIG_VIRTIO_NET=y`、且 `.config` 中 `kmod-e1000` 保持关闭。PVE 新建虚拟机默认选的是 Intel E1000（模拟 82540EM），**刷本固件前必须先把网卡模型改成 VirtIO**；若仍用 E1000，开机后 `ip link` 只有 `lo`、没有任何网口（无报错），不是网络配置错了，是驱动不存在。
 
 ### 网卡名
 
 OpenWrt/LEDE 不带 systemd-udevd，不会出现 `ens18` 这类可预测命名，网卡由内核按注册顺序命名为 `eth0`、`eth1`……。单网卡虚拟机就是 `eth0`，与 `configure.sh` 的 `LAN_DEV` 默认值一致，**无需修改**。若控制台 `ip link` 显示的不是 `eth0`，改 `LAN_DEV` 后重编。
 
-网卡名与型号无关：VirtIO、vmxnet3、E1000 在单网卡虚拟机下都注册为 `eth0`，因此**在 PVE 里切换网卡模型不需要重新编译固件**（前提是目标模型的驱动已在固件内，见上表）。
+网卡名与型号无关：VirtIO、vmxnet3、E1000e 在单网卡虚拟机下都注册为 `eth0`，因此**在 PVE 里切换网卡模型不需要重新编译固件**（前提是目标模型的驱动已在固件内：`virtio_net` / `vmxnet3` 内核内置，`e1000e` 随 x86 `DEFAULT_PACKAGES` 自带；E1000 已从固件移除）。
 
 ### PVE 侧设置
 
@@ -210,7 +211,7 @@ qm importdisk <vmid> openwrt-x86-64-generic-squashfs-combined-efi.img local-lvm
 | 队列与拥塞控制 | `kmod-sched`（`sch_fq`）、`kmod-tcp-bbr`（`tcp_bbr`）——纯内核件，无 LuCI 应用；`luci-app-turboacc` 不在镜像内（原因见「[这套固件是什么](#这套固件是什么)」第 3 条） |
 | 运维 | `luci-app-ttyd`、`luci-app-autoreboot`、`luci-app-poweroff`、`luci-app-firewall` |
 | 协议 | `luci-proto-wireguard`（仅 protocol，无 LuCI 应用） |
-| 网卡驱动 | `kmod-e1000`（兼容兜底，正常部署用 VirtIO）；`virtio_net` 与 `vmxnet3` 由内核内置，见「[虚拟化部署（PVE）](#虚拟化部署pve)」 |
+| 网卡驱动 | **默认 VirtIO**：`virtio_net` 内核内置（`CONFIG_VIRTIO_NET=y`）；`vmxnet3` 内核内置，`e1000e` 随 x86 `DEFAULT_PACKAGES`；**不再包含 `kmod-e1000`**，见「[虚拟化部署（PVE）](#虚拟化部署pve)」 |
 | 驱动（仅 Standard） | `configs/Driver.config`：USB 主控 / USB 以太网卡 / USB 存储 / USB 串口、f2fs / squashfs / xfs、`kmod-inet-diag`。**Lite 变体不含这些驱动**，详见「[两个变体怎么选](#两个变体怎么选)」 |
 | 主题 / 语言 | `luci-theme-argon`、`luci-theme-bootstrap`；`en`、`zh-cn` |
 
@@ -307,6 +308,7 @@ package.sh                   插件源码拉取（当前仅 OpenClash）
 | 需求 | 改动位置 |
 |---|---|
 | 改管理地址 / 网关 / DNS / 网卡 / 密码 | `configure.sh` 顶部可调参数区 |
+| 改默认网卡模型（VirtIO / E1000） | 两份 `configs/luci/*.config` 网卡驱动段；同时改两个工作流的 `missing` 与 `CONFIG_VIRTIO_NET` / `kmod-e1000` 断言 |
 | 增删插件 | `configs/luci/Lite.config` 与 `Standard.config`（两处同改） |
 | 新增需从源码编译的插件 | 在 `package.sh` 追加 `git clone`，并在配置中置 `=y` |
 | 驱动 / 文件系统支持 | `configs/Driver.config`；要让 Lite 也生效，改 `x86_64Lite.yml` 的 `EXTEND_DRIVER` 为 `true` |
@@ -396,7 +398,7 @@ env:
 - **`luci-light (no such package)` 属于符号求解被打断，不是插件问题**：这类报错出现在 `package/install`，此时编译已全部完成。先 `grep CONFIG_PACKAGE_luci-light .config` 确认取值；若为 `n`，说明 Kconfig 的递归依赖又导致依赖链丢失，配置里的显式 LuCI 运行链需要补齐，而不是去改插件源码。
 - **`tools/*` 失败与 `.config` 无关**：`tools-y` 是写死的宿主工具链，改插件配置无法关闭。日志出现 `Download failed` + `Hash of the downloaded file does not match` 时，先看记录的两个 sha256——`e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855` 是**空文件**的哈希，等于上游地址返回了空响应，与本地配置无关。
 - **PVE 下务必关闭网卡防火墙**：VM 网卡勾选 Firewall 后，PVE 会用 nftables 过滤该 VM 的转发流量，表现为「管理页能打开、终端却上不了网」。
-- **PVE 网卡模型建议改成 VirtIO**：旁路由要转发全网流量，应改为 VirtIO 并把 Multiqueue 设为 vCPU 数；改模型不用重编固件，两者在单网卡下都注册为 `eth0`。
+- **固件默认网卡是 VirtIO，PVE 建机时要先把默认的 E1000 改掉**：PVE 新建虚拟机默认 Intel E1000（模拟 82540EM），而本固件已移除 `kmod-e1000`，用 E1000 模型会认不到网口（只剩 `lo`）。请在 PVE 里把网卡模型改为 **VirtIO (paravirtualized)**，Multiqueue 设为 vCPU 数；改模型不用重编固件，VirtIO 与 E1000 在单网卡下都注册为 `eth0`。
 - **内核下载**：OpenClash 首次启动需要联网拉取 mihomo 内核；旁路由必须先能经主路由出网。
 - **无本地编译验证**：所有改动只能通过 Actions 构建验证，本地无 LEDE 源码树。
 
