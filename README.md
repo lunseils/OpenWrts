@@ -47,8 +47,7 @@
 | 项 | 值 | 可改位置 |
 |---|---|---|
 | 管理地址 | `192.168.5.111/24` | `configure.sh` 顶部 `LAN_IP` |
-| LAN 设备 | `br-lan`（桥接） | `configure.sh` 顶部 `LAN_DEV` |
-| 桥成员网卡 | `eth0` | `configure.sh` 顶部 `LAN_PORTS` |
+| 绑定的物理网卡 | `eth0` | `configure.sh` 顶部 `LAN_DEV` |
 | 上游网关 | `192.168.5.1` | `configure.sh` 顶部 `LAN_GATEWAY` |
 | DNS | `192.168.5.1`（交主路由解析，避免 DNS 泄漏） | `configure.sh` 顶部 `LAN_DNS` |
 | 用户名 / 密码 | `root` / `password` | `configure.sh` 顶部 `ROOT_PASSWORD_HASH` |
@@ -59,7 +58,7 @@
 **接入方式**：终端保持由主路由 `192.168.5.1` 分配地址，把**网关与 DNS 手动指向 `192.168.5.111`** 才会经旁路由出网。
 旁路由自身通过 `192.168.5.1` 出网；它不在 DHCP 中宣告自己，因此不会自动接管任何终端。
 
-> 首次刷写后如果浏览器打不开管理页，先确认网线插在**桥成员网口**（默认 `eth0`）。多网口机器的首口不一定是 `eth0`，此时改 `LAN_PORTS` 重新编译，或临时接显示器 `ip link` 查看实际网卡名。若需把多个物理口并入 LAN，把口名以空格分隔填入 `LAN_PORTS`（如 `'eth0 eth1'`）。
+> 首次刷写后如果浏览器打不开管理页，先确认网线插在 `eth0`；多网口机器首口不一定是 `eth0`，此时改 `LAN_DEV` 重新编译，或临时接显示器 `ip link` 查看网卡名。
 
 <br>
 
@@ -71,12 +70,11 @@
 
 | 项 | 实现 |
 |---|---|
-| 接口 | LAN 绑定 `br-lan` 桥接（`network.lan.device='br-lan'`），桥成员由 `LAN_PORTS` 指定（默认 `eth0`）；**不存在 WAN 接口** |
+| 接口 | LAN 直接绑 `eth0`（`network.lan.device`），无 `br-lan` 桥接；**不存在 WAN 接口** |
 | 地址 | 静态 `192.168.5.111/24`，网关与 DNS 均指向主路由 `192.168.5.1` |
 | DHCPv4 | 关闭：`dhcp.lan.ignore=1`，dnsmasq 仅保留 DNS 解析 |
 | IPv6 | `ra=disabled`、`dhcpv6=disabled`、`ndp=disabled`、`delegate=0`；协议栈保留（`CONFIG_IPV6=y`），不做地址分配 |
 | odhcpd | `maindhcp=0`，不接管 DHCPv4 |
-| br-lan 桥 | 由 `99-bypass-router` 显式创建（`type=bridge` + `ports`），见下节第 4 条 |
 | 生效方式 | 由 `/etc/uci-defaults/99-bypass-router` 首启写入，执行后自动删除 |
 
 > `ppp`、`ppp-mod-pppoe`、`odhcp6c`、`odhcpd-ipv6only` 随 LEDE 的 `DEFAULT_PACKAGES.router` 进入固件，但**没有任何接口引用**，既不会拨号也不会分配地址。要彻底剔除，须在 `configs/luci/*.config` 中显式写 `is not set`（原因见「编译流程与关键机制」第 3 条）。
@@ -139,7 +137,7 @@ IPSec / SoftEther / ZeroTier、iStore 应用商店、`material` / `netgear` 主�
 → 拉取插件源码(package.sh) → 编译 → 上传 bin → 打包 Release
 ```
 
-四处需要理解的设计：
+三处需要理解的设计：
 
 **1. 旁路由配置为什么放在 `uci-defaults` 而不是改 `config_generate`。**
 现行 LEDE 的 `package/base-files/files/bin/config_generate` 已重构为 `/etc/board.json` 驱动，内部只用 `uci -q batch` 生成配置，**不存在** `set network.lan.xxx` 这类字面行。向该文件末尾 `echo` 追加 `set ...` 只会被 shell 当作内建 `set` 命令执行，永远写不进 UCI。
@@ -150,10 +148,6 @@ LEDE 自带 `feeds.conf.default` 默认启用 `helloworld`，构建脚本历史�
 
 **3. 插件开关必须显式写 `is not set`。**
 buildroot 对 `.config` 中**未出现**的符号会回落到 LEDE 默认值，仅删除 `CONFIG_PACKAGE_xxx=y` 行等于没有关闭。因此被移除的插件在 `configs/luci/*.config` 中逐条写了 `# CONFIG_PACKAGE_xxx is not set`。
-
-**4. `br-lan` 由脚本自行创建，不能指望上游生成。**
-LEDE 的 `target/linux/x86/base-files/etc/board.d/02_network` 只在 `case "$(board_name)"` 命中为数不多的品牌机型（如 `brounion-r86s`、`cwwk-cw-mbx-ad12`）时才调用 `ucidef_set_interfaces_lan_wan`，**没有兜底分支**。通用 x86 机型的 `/etc/board.json` 因此不含 `network` 段，而 `config_generate` 的 `generate_network` 开头就是 `[ -n "$device" -o -n "$ports" ] || return`，于是既不会生成 `lan` 接口，也不会生成 `br-lan` 设备。
-若只写 `network.lan.device='br-lan'` 而不建桥，接口会指向一个不存在的设备，开机后 LAN 无法 up——表现就是「插着网线但打不开管理页、`ip link` 里只有 `lo` 与 `eth0`」。所以 `99-bypass-router` 会先按名字删除旧的 `br-lan` 设备段（保证幂等），再用 `add network device` + `add_list ... .ports` 重建，端口取自 `LAN_PORTS`。`LAN_DEV` 不以 `br-` 开头时（直连物理网卡）跳过建桥。
 
 <br>
 
@@ -252,7 +246,7 @@ env:
 
 - **这是旁路由固件，不是主路由**。它不运行 DHCPv4 服务，终端拿不到由它分配的地址；必须手动把网关/DNS 指向 `192.168.5.111`。
 - **默认密码为 `password`**，刷机后请立即修改（或在 `configure.sh` 中替换 `ROOT_PASSWORD_HASH` 后重新编译）。
-- **桥成员网口的选择**：LAN 是 `br-lan` 桥，成员由 `LAN_PORTS` 决定（默认 `eth0`）。多网口机器首口不一定是 `eth0`，若刷机后无法连通，改 `LAN_PORTS` 后重编；需要多口同网段就写成 `'eth0 eth1'`。桥里只放实际接线的口，把未接线的口塞进桥会让它参与转发。
+- **`eth0` 假设**：多网口 x86 机器的首个网口不一定是 `eth0`。若刷机后无法连通，改 `LAN_DEV` 重新编译。
 - **Lite 变体不含 USB 驱动**：`EXTEND_DRIVER` 为 `false`，`configs/Driver.config` 完全不会追加到 `.config`。靠 USB 网卡 / USB 存储联网或取数据的机器请刷 Standard；已刷 Lite 的机器若需补驱动，只能改开关重新编译，装 ipk 逐项补齐不现实（涉及 20 余个内核模块）。
 - **代理与 DNS**：turboacc 的 PDNSD / DNSFORWARDER / DNSPROXY 子项已关闭，DNS 由 dnsmasq 与 OpenClash 接管，避免三方争抢 53 端口。
 - **内核下载**：OpenClash 首次启动需要联网拉取 mihomo 内核；旁路由必须先能经主路由出网。

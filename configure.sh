@@ -4,21 +4,16 @@
 # 由 GitHub Actions 在 LEDE 源码根目录（openwrt/）执行
 #
 # 设计要点：
-#   1. 单臂旁路由：LAN 使用 br-lan 桥接（物理网卡为桥成员），静态地址并把网关
-#      指向主路由，本机不承担 DHCP/DHCPv6/RA
-#   2. br-lan 必须自行创建：LEDE 的 target/linux/x86/base-files/etc/board.d/02_network
-#      只为少数品牌机型调用 ucidef_set_interfaces_*，通用机型走不到任何分支，
-#      /etc/board.json 中没有 network 段，config_generate 不会生成 br-lan。
-#   3. 现行 LEDE 的 config_generate 已改为由 /etc/board.json 驱动（内部仅使用
+#   1. 单臂旁路由：LAN 静态地址指向主路由作为网关，本机不承担 DHCP/DHCPv6/RA
+#   2. 现行 LEDE 的 config_generate 已改为由 /etc/board.json 驱动（内部仅使用
 #      uci batch，不再存在 `set network.lan.xxx` 字面行），向其末尾追加
 #      `echo "set ..."` 只会被 shell 当作内建 set 命令执行，不会写入 UCI。
 #      因此实际配置改由 uci-defaults 脚本在首次启动时写入，与源码实现解耦。
-#   4. 全部幂等：可重复执行，不产生重复 feeds 条目或重复桥段。
+#   3. 全部幂等：可重复执行，不产生重复 feeds 条目。
 # =============================================================================
 
 # ------------------------------- 可调参数 -------------------------------
-LAN_DEV='br-lan'                    # LAN 接口使用的设备名：br- 前缀表示桥接
-LAN_PORTS='eth0'                    # 桥成员（仅当 LAN_DEV 为 br-* 时生效）
+LAN_DEV='eth0'                      # 连接主路由的物理网卡
 LAN_IP='192.168.5.111'              # 旁路由自身地址
 LAN_NETMASK='255.255.255.0'
 LAN_GATEWAY='192.168.5.1'           # 主路由（上游网关）
@@ -30,7 +25,7 @@ SHADOW_FILE='package/base-files/files/etc/shadow'
 UCI_DEFAULTS='package/base-files/files/etc/uci-defaults/99-bypass-router'
 # -----------------------------------------------------------------------
 
-echo "==> 旁路由配置：${LAN_IP}/${LAN_NETMASK} 网关 ${LAN_GATEWAY} 设备 ${LAN_DEV}（桥成员 ${LAN_PORTS}）"
+echo "==> 旁路由配置：${LAN_IP}/${LAN_NETMASK} 网关 ${LAN_GATEWAY} 网卡 ${LAN_DEV}"
 
 # 1. config_generate 内置缺省地址
 #    仅当 board.json 未提供 ipaddr 时生效；作为兜底，与 uci-defaults 双保险
@@ -52,49 +47,13 @@ cat > "$UCI_DEFAULTS" <<'BYPASS_EOF'
 
 [ -f /etc/config/network ] || exit 0
 
-# --- LAN：改为静态地址，使用 br-lan 桥接（物理网卡作为桥成员）---
-# 为什么必须自行建桥：
-#   LEDE 的 x86 板级脚本 target/linux/x86/base-files/etc/board.d/02_network
-#   只为少数品牌机型调用 ucidef_set_interfaces_*，通用机型走不到任何分支，
-#   因此 /etc/board.json 里没有 network 段，config_generate 不会生成 br-lan。
-#   不显式建桥的话，network.lan 指向一个不存在的设备，接口无法 up。
-#
+# --- LAN：改为静态地址并直接绑定物理网卡，取消 br-lan 桥接 ---
 # 逐条删除，避免 uci batch 因某条不存在而中断后续设置
 uci -q delete network.lan.ifname
 uci -q delete network.lan.type
 uci -q delete network.lan.ip6assign
 uci -q delete network.lan.ip6ifaceid
 uci -q delete network.lan6
-
-LAN_DEVICE='@LAN_DEV@'
-LAN_PORTS='@LAN_PORTS@'
-# 桥成员为空会导致 LAN 不可用，回落到 eth0
-[ -z "$LAN_PORTS" ] && LAN_PORTS='eth0'
-
-case "$LAN_DEVICE" in
-br-*)
-	# 先移除同名设备段再重建，保证端口列表准确且不重复
-	_i=0
-	while [ "$_i" -lt 64 ]; do
-		[ -z "$(uci -q get "network.@device[${_i}]")" ] && break
-		if [ "$(uci -q get "network.@device[${_i}].name")" = "$LAN_DEVICE" ]; then
-			uci -q delete "network.@device[${_i}]"
-			continue
-		fi
-		_i=$((_i + 1))
-	done
-
-	{
-		printf '%s\n' \
-			"add network device" \
-			"set network.@device[-1].name='$LAN_DEVICE'" \
-			"set network.@device[-1].type='bridge'"
-		for _p in $LAN_PORTS; do
-			printf "add_list network.@device[-1].ports='%s'\n" "$_p"
-		done
-	} | uci -q batch
-	;;
-esac
 
 uci -q batch <<-UCI_EOF
 	set network.lan.proto='static'
@@ -137,7 +96,6 @@ BYPASS_EOF
 
 sed -i \
 	-e "s|@LAN_DEV@|${LAN_DEV}|g" \
-	-e "s|@LAN_PORTS@|${LAN_PORTS}|g" \
 	-e "s|@LAN_IP@|${LAN_IP}|g" \
 	-e "s|@LAN_NETMASK@|${LAN_NETMASK}|g" \
 	-e "s|@LAN_GATEWAY@|${LAN_GATEWAY}|g" \
