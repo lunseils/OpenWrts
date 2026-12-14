@@ -1,8 +1,8 @@
-# x86_64 单臂旁路由固件 · OpenWrt/LEDE 云编译
+# 终极优化专注x86_64单臂旁路由固件 · OpenWrt/LEDE 云编译
 
-一个**只为旁路由（旁路网关）用途**服务的固件，由 GitHub Actions 从 `coolsnowwolf/lede` 源码自动编译。
+一个**只为旁路由（旁路网关）用途**服务的高度定制精简固件，由 GitHub Actions 从 `coolsnowwolf/lede` 源码自动编译。
 不是通用软路由固件：它不做 DHCP、不做 PPPoE 拨号、不承担主路由职责，只负责**转发加速 + 透明代理 + 局域网 KMS 激活**。
-
+！！！！！！！！！！注意：使用本固件须看完整说明内容！！！！！！！！！！！！！
 [![Issues][issues-shield]][issues-url]
 [![MIT License][license-shield]][license-url]
 
