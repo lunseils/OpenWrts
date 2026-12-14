@@ -112,7 +112,7 @@
 | 转发加速 | `luci-app-turboacc`（DNS 加速子项已关闭，避免与代理的 DNS 劫持争抢 53 端口） |
 | 运维 | `luci-app-ttyd`、`luci-app-autoreboot`、`luci-app-poweroff`、`luci-app-firewall` |
 | 协议 | `luci-proto-wireguard`（仅 protocol，无 LuCI 应用） |
-| 驱动（仅 Standard） | `configs/Driver.config`：USB 主控 / USB 以太网卡 / USB 存储 / USB 串口、f2fs / squashfs / xfs、`kmod-inet-diag` |
+| 驱动（仅 Standard） | `configs/Driver.config`：USB 主控 / USB 以太网卡 / USB 存储 / USB 串口、f2fs / squashfs / xfs、`kmod-inet-diag`。**Lite 变体不含这些驱动**，详见「[两个变体怎么选](#两个变体怎么选)」 |
 | 主题 / 语言 | `luci-theme-argon`、`luci-theme-bootstrap`；`en`、`zh-cn` |
 
 已移除（与旁路由无关）：FlClash（sing-box 内核）、PassWall2、SSR Plus、AdGuard Home、SmartDNS、
@@ -181,7 +181,7 @@ package.sh                   插件源码拉取（当前仅 OpenClash）
 | 改管理地址 / 网关 / DNS / 网卡 / 密码 | `configure.sh` 顶部可调参数区 |
 | 增删插件 | `configs/luci/Lite.config` 与 `Standard.config`（两处同改） |
 | 新增需从源码编译的插件 | 在 `package.sh` 追加 `git clone`，并在配置中置 `=y` |
-| 驱动 / 文件系统支持 | `configs/Driver.config`（仅 Standard 生效） |
+| 驱动 / 文件系统支持 | `configs/Driver.config`；要让 Lite 也生效，改 `x86_64Lite.yml` 的 `EXTEND_DRIVER` 为 `true` |
 | 镜像格式（ISO / VMDK 开关） | `configs/x86_64.config` |
 | 根分区大小 | 两份 `configs/luci/*.config` 的 `CONFIG_TARGET_ROOTFS_PARTSIZE` |
 | 编译触发方式 | 对应 `.github/workflows/*.yml` 的 `on:` 段 |
@@ -210,14 +210,35 @@ on:
 
 ## 产出物
 
-| 变体 | 根分区 | 镜像 |
-|---|---|---|
-| `x86_64`（Standard） | 900MB | `openwrt-x86-64-generic-{ext4,squashfs}-combined{,-efi}.img.gz` |
-| `x86_64Lite`（Lite） | 800MB | 同上 |
+| 变体 | 根分区 | 追加驱动（`Driver.config`） | 镜像 |
+|---|---|---|---|
+| `x86_64`（Standard） | 900MB | **包含**（`EXTEND_DRIVER: true`） | `openwrt-x86-64-generic-{ext4,squashfs}-combined{,-efi}.img.gz` |
+| `x86_64Lite`（Lite） | 800MB | **不包含**（`EXTEND_DRIVER: false`） | 同上 |
 
 `ISO` 与 `VMDK` 镜像已关闭（`configs/x86_64.config` 中 `CONFIG_ISO_IMAGES=n`、`CONFIG_VMDK_IMAGES=n`）。
 
 根分区大小由 `CONFIG_TARGET_ROOTFS_PARTSIZE` 决定（Standard 900 / Lite 800）。若需要更大的可用空间，在 `configs/luci/*.config` 中调大该值后重新编译，而不是刷机后再扩容。
+
+### 两个变体怎么选
+
+插件集逐行相同，固件功能没有差别，**唯一实质差异是驱动**：
+
+| 场景 | 选择 |
+|---|---|
+| 只用主板板载网卡（绝大多数 x86 软路由、NUC、小主机） | 两者均可 |
+| 需 USB 以太网卡 / USB 存储 / USB 串口 / f2fs、xfs 分区 | **必须用 Standard** |
+| 追求最小镜像体积 | Lite |
+
+Lite 的 `EXTEND_DRIVER` 刻意保持为 `false`：它的定位是「确定只用板载网卡的机器」，去掉 `Driver.config` 可让镜像不携带 20 余个 USB 网卡驱动（`ax88179`、`rtl8152`、`rndis`、`cdc-*`、`asix` 等）与 USB 存储链路，镜像与内核体积更小。
+
+> **Lite 固件里没有 USB 网卡驱动。** 若你的机器靠 USB 网卡联网，刷 Lite 会认不到该网口，表现为「只有一块网卡」「插了网卡但 `ip link` 看不到」。此时换用 Standard 变体。
+
+若希望 Lite 也带驱动，把 `.github/workflows/x86_64Lite.yml` 的 `EXTEND_DRIVER` 改为 `true` 即可，此时两个变体只剩根分区差异：
+
+```yaml
+env:
+  EXTEND_DRIVER: true     # 原为 false
+```
 
 <br>
 
@@ -226,7 +247,7 @@ on:
 - **这是旁路由固件，不是主路由**。它不运行 DHCPv4 服务，终端拿不到由它分配的地址；必须手动把网关/DNS 指向 `192.168.5.111`。
 - **默认密码为 `password`**，刷机后请立即修改（或在 `configure.sh` 中替换 `ROOT_PASSWORD_HASH` 后重新编译）。
 - **`eth0` 假设**：多网口 x86 机器的首个网口不一定是 `eth0`。若刷机后无法连通，改 `LAN_DEV` 重新编译。
-- **USB 网卡驱动只在 Standard**：Lite 的 `EXTEND_DRIVER` 为 `false`，不含 `Driver.config` 里的 USB 网卡 / 文件系统驱动。若机器靠 USB 网卡联网，请用 Standard 变体或自行打开该开关。
+- **Lite 变体不含 USB 驱动**：`EXTEND_DRIVER` 为 `false`，`configs/Driver.config` 完全不会追加到 `.config`。靠 USB 网卡 / USB 存储联网或取数据的机器请刷 Standard；已刷 Lite 的机器若需补驱动，只能改开关重新编译，装 ipk 逐项补齐不现实（涉及 20 余个内核模块）。
 - **代理与 DNS**：turboacc 的 PDNSD / DNSFORWARDER / DNSPROXY 子项已关闭，DNS 由 dnsmasq 与 OpenClash 接管，避免三方争抢 53 端口。
 - **内核下载**：OpenClash 首次启动需要联网拉取 mihomo 内核；旁路由必须先能经主路由出网。
 - **无本地编译验证**：所有改动只能通过 Actions 构建验证，本地无 LEDE 源码树。
