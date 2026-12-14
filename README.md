@@ -31,12 +31,14 @@
 |---|---|
 | 定位 | 单臂旁路由（旁路网关），部署在主路由与终端之间或旁挂 |
 | 平台 | 仅 `x86_64`，两个变体：`x86_64`（Standard）与 `x86_64Lite`（Lite） |
-| 上游源码 | [coolsnowwolf/lede](https://github.com/coolsnowwolf/lede) |
+| 源码 | 唯一来源 [coolsnowwolf/lede](https://github.com/coolsnowwolf/lede)，本仓库独立维护 |
 | 代理方案 | OpenClash（mihomo 内核），唯一代理入口 |
 | 不启用 | DHCPv4 服务、RA 通告、DHCPv6 应答、NDP 代理、IPv6 前缀委派；无 WAN 接口，不做 PPPoE 拨号 |
 | 已裁剪 | 树莓派、Rockchip（NanoPi / Orange Pi）等非 x86 机型的工作流与配置 |
 
-与上游 [bigbugcc/OpenWrts](https://github.com/bigbugcc/OpenWrts) 的差异：
+本仓库**独立维护**：源码只从 `coolsnowwolf/lede` 拉取，构建依赖清单、插件配置、网络参数、工作流全部自带，不从任何派生仓库同步，也不需要其分支存在。
+
+相对通用软路由固件的取舍：
 
 1. **只保留 x86_64**，其余机型工作流与 `configs/*.config` 已删除；
 2. **网络参数改为旁路由模型**（静态地址 + 指向主路由的网关/DNS + 关闭全部 DHCP 与 IPv6 分配）；
@@ -165,7 +167,7 @@ qm importdisk <vmid> openwrt-x86-64-generic-ext4-combined-efi.img local-lvm
 
 - 主题仅 `luci-theme-argon` 与 `luci-theme-bootstrap`；语言仅 `en` 与 `zh-cn`
 - 镜像仅 ext4 与 squashfs 的 combined（含 EFI 变体），ISO 与 VMDK 关闭
-- 自动构建：`cron '0 16 */7 * *'`，即每月 1/8/15/22/29 日 16:00 UTC（北京时间次日 00:00），由 `bigbugcc/ActionBot` 派发 `repository_dispatch`；Release 保留最近 18 个
+- 自动构建：`cron '0 16 */7 * *'`，即每月 1/8/15/22/29 日 16:00 UTC（北京时间次日 00:00）。`ActionTrigger.yml` 用仓库自带 `GITHUB_TOKEN` 直接调 `workflow_dispatch` API 触发两个变体，不依赖任何外部触发服务；Release 保留最近 18 个，历史运行记录每个工作流保留最近 1 条
 
 <br>
 
@@ -191,7 +193,7 @@ CIFS / vsftpd / rclone / filebrowser、qBittorrent、USB 打印、DDNS、UPnP、
 syncdial）、QoS、Netdata、nlbwmon、onliner、pushbot、serverchan、frpc / nps / n2n、OpenVPN /
 IPSec / SoftEther / ZeroTier、iStore 应用商店、`material` / `netgear` 主题、`zh-tw` 语言。
 
-`configs/Driver.config` 原为上游的「全量 USB 驱动」清单，含 `smartdns` 核心、3G/4G 拨号工具（`comgt` / `qmi-utils` / `umbim` / `uqmi` / `usb-modeswitch`）、iPhone 共享工具（`usbmuxd` 系列）、USB 打印与音频驱动、NFS 内核模块，均与本固件用途无关，已移除；现只保留不依赖用户态也有意义的内核驱动。
+`configs/Driver.config` 原是全量 USB 驱动清单，含 `smartdns` 核心、3G/4G 拨号工具（`comgt` / `qmi-utils` / `umbim` / `uqmi` / `usb-modeswitch`）、iPhone 共享工具（`usbmuxd` 系列）、USB 打印与音频驱动、NFS 内核模块，均与本固件用途无关，已移除；现只保留不依赖用户态也有意义的内核驱动。
 
 > OpenClash 为纯 LuCI 插件，mihomo 内核在**首次启动时联网拉取**。旁路由本身必须能出网（经主路由），否则内核下载会失败。
 
@@ -207,7 +209,7 @@ IPSec / SoftEther / ZeroTier、iStore 应用商店、`material` / `netgear` 主�
 → 拉取插件源码(package.sh) → 编译 → 上传 bin → 打包 Release
 ```
 
-三处需要理解的设计：
+四处需要理解的设计：
 
 **1. 旁路由配置为什么放在 `uci-defaults` 而不是改 `config_generate`。**
 现行 LEDE 的 `package/base-files/files/bin/config_generate` 已重构为 `/etc/board.json` 驱动，内部只用 `uci -q batch` 生成配置，**不存在** `set network.lan.xxx` 这类字面行。向该文件末尾 `echo` 追加 `set ...` 只会被 shell 当作内建 `set` 命令执行，永远写不进 UCI。
@@ -219,13 +221,16 @@ LEDE 自带 `feeds.conf.default` 默认启用 `helloworld`，构建脚本历史�
 **3. 插件开关必须显式写 `is not set`。**
 buildroot 对 `.config` 中**未出现**的符号会回落到 LEDE 默认值，仅删除 `CONFIG_PACKAGE_xxx=y` 行等于没有关闭。因此被移除的插件在 `configs/luci/*.config` 中逐条写了 `# CONFIG_PACKAGE_xxx is not set`。
 
+**4. 构建依赖清单放在仓库内，不引用外部 URL。**
+`Initialization environment` 步骤现在从仓库根目录的 `openwrt-env` 读取 apt 包清单（内容即 LEDE 官方 README 的 Ubuntu 依赖）。此前该步骤用 `curl` 拉取一个远程 raw 地址，而那个地址指向的分支并不存在，请求返回 404，命令替换结果为空，`apt-get install` 在无包名状态下执行——依赖到底有没有装上，日志里看不出来。清单收进仓库后，构建期的外部依赖只剩 `coolsnowwolf/lede` 一处。
+
 <br>
 
 ## 仓库结构
 
 ```
 .github/workflows
-├── ActionTrigger.yml        定时触发（需在 Actions 页手动启用）
+├── ActionTrigger.yml        定时触发两个构建 + 清理旧运行与旧 Release（需在 Actions 页手动启用）
 ├── x86_64.yml               Standard 变体
 └── x86_64Lite.yml           Lite 变体
 
@@ -238,6 +243,7 @@ configs/
 
 configure.sh                 固件参数：网络、密码、时区、feeds
 package.sh                   插件源码拉取（当前仅 OpenClash）
+openwrt-env                  构建环境 apt 包清单，由 Initialization environment 步骤读取
 ```
 
 `Standard.config` 与 `Lite.config` 的插件集逐行相同，仅 `CONFIG_TARGET_ROOTFS_PARTSIZE` 一处数值不同（900 / 800），保留两份是为将来按需分化。两个变体在编译期的真实差异还有 `EXTEND_DRIVER`：Standard 为 `true`，会把 `Driver.config` 追加到 `.config`；Lite 为 `false`，不追加任何驱动。
@@ -271,10 +277,10 @@ on:
 即**推送代码不会自动编译**。构建入口：
 
 1. 仓库 **Actions** 页 → 选择 `x86_64` / `x86_64Lite` → **Run workflow**
-2. 外部调用 `repository_dispatch` 接口
-3. `ActionTrigger.yml` 定时任务（每月 1/8/15/22/29 日 16:00 UTC）
+2. `ActionTrigger.yml` 定时任务（每月 1/8/15/22/29 日 16:00 UTC），用仓库自带 `GITHUB_TOKEN` 调 `workflow_dispatch` 接口触发两个变体，同时清理旧运行记录与旧 Release
+3. 外部调用 `repository_dispatch` 接口（可选通道，仓库自身不依赖它；`on:` 里保留该触发器仅为方便自建 webhook）
 
-> Fork 仓库的定时工作流会被 GitHub 自动停用（状态 `disabled_fork`），需在 Actions 页手动 **Enable workflow**，否则定时构建不会运行。
+> 本仓库被 Fork 后，定时工作流会被 GitHub 自动停用（状态 `disabled_fork`），需在 Actions 页手动 **Enable workflow**，否则定时构建不会运行。
 
 <br>
 
@@ -328,14 +334,16 @@ env:
 
 ## 版权说明
 
-本项目基于 [bigbugcc/OpenWrts](https://github.com/bigbugcc/OpenWrts) 修改，遵循 MIT 授权许可，详情见 [LICENSE](https://github.com/lunseils/OpenWrts/blob/main/LICENSE)。
+本仓库为**独立项目**，遵循 MIT 授权许可，详情见 [LICENSE](https://github.com/lunseils/OpenWrts/blob/main/LICENSE)。构建期的源码来源只有 [coolsnowwolf/lede](https://github.com/coolsnowwolf/lede) 一处，配置、插件清单、依赖清单与工作流均在本仓库内自持。
 
-上游与依赖：
+依赖与致谢：
 
-- [P3TERX/Actions-OpenWrt](https://github.com/P3TERX/Actions-OpenWrt)
-- [coolsnowwolf/lede](https://github.com/coolsnowwolf/lede)
-- [vernesong/OpenClash](https://github.com/vernesong/OpenClash)
-- [jerrykuku/luci-theme-argon](https://github.com/jerrykuku/luci-theme-argon)
+- [coolsnowwolf/lede](https://github.com/coolsnowwolf/lede) — 固件源码，构建时 `git clone`
+- [vernesong/OpenClash](https://github.com/vernesong/OpenClash) — 插件源码，由 `package.sh` 拉取
+- [jerrykuku/luci-theme-argon](https://github.com/jerrykuku/luci-theme-argon) — 主题，经 LEDE feeds 引入
+- [stupidloud/cachewrtbuild](https://github.com/stupidloud/cachewrtbuild) — ccache 缓存
+- [dev-drprasad/delete-older-releases](https://github.com/dev-drprasad/delete-older-releases) — Release 清理
+- 工作流骨架早期参考 [P3TERX/Actions-OpenWrt](https://github.com/P3TERX/Actions-OpenWrt)
 
 <!-- links -->
 [issues-shield]: https://img.shields.io/github/issues/lunseils/OpenWrts?style=flat-square
