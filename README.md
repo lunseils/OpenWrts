@@ -115,8 +115,8 @@ IPSec / SoftEther / ZeroTier、iStore 应用商店、`material` / `netgear` 主�
 现行 LEDE 的 `package/base-files/files/bin/config_generate` 已重构为 `/etc/board.json` 驱动，内部只用 `uci -q batch` 生成配置，**不存在** `set network.lan.xxx` 这类字面行。向该文件末尾 `echo` 追加 `set ...` 只会被 shell 当作内建 `set` 命令执行，永远写不进 UCI。
 因此 `configure.sh` 实际生成 `package/base-files/files/etc/uci-defaults/99-bypass-router`，在设备**首次启动**时（早于 network 服务）用 `uci batch` 写入接口、DHCP、时区配置，执行完由系统自动移除。该机制与源码实现解耦，不受上游重构影响。`config_generate` 内只保留一处兜底（`192.168.1.1` → `192.168.5.111`）。
 
-**2. feeds 按名称判重，不能按整行比对。**
-LEDE 自带 `feeds.conf.default` 已含 `helloworld`，但 URL 带 `.git` 后缀；用整行精确匹配会漏判并追加同名条目，`scripts/feeds update -a` 会以 `Duplicate feed name` 直接中断编译。`configure.sh` 的 `add_feed` 用 feed 名正则判重，已存在则保留上游条目。
+**2. 无用的 feed 直接剔除，且判重必须按 feed 名而非整行。**
+LEDE 自带 `feeds.conf.default` 默认启用 `helloworld`，构建脚本历史上还追加过 PassWall 与 iStore 源。这些源只为已移除的插件服务，`feeds update` 每次仍要完整同步，属纯耗时。`configure.sh` 的 `drop_feed` 按 feed 名正则匹配后注释掉对应行。不能按整行比对：上游条目 URL 带 `.git` 后缀，整行精确匹配会漏判——早期正是这一点导致同名源被重复追加，`scripts/feeds update -a` 以 `Duplicate feed name` 直接中断编译。
 
 **3. 插件开关必须显式写 `is not set`。**
 buildroot 对 `.config` 中**未出现**的符号会回落到 LEDE 默认值，仅删除 `CONFIG_PACKAGE_xxx=y` 行等于没有关闭。因此被移除的插件在 `configs/luci/*.config` 中逐条写了 `# CONFIG_PACKAGE_xxx is not set`。

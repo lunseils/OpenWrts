@@ -103,24 +103,30 @@ sed -i \
 	"$UCI_DEFAULTS"
 chmod 755 "$UCI_DEFAULTS"
 
-# 4. 软件源（幂等追加）
-#    按 feed 名判重，而非整行匹配：LEDE 自带源可能已存在同名条目但 URL 不同
-#    （如 helloworld 自带 .git 后缀），整行比较会漏判并在 update 时报
-#    "Duplicate feed name 'xxx'" 而中断编译。
-add_feed() {
+# 4. 软件源：剔除旁路由用不到的 feed
+#    按 feed 名匹配，而非整行匹配：LEDE 自带源存在同名条目但 URL 可能不同
+#    （如 helloworld 自带 .git 后缀），整行比较会漏判。
+#    helloworld 属 LEDE 默认启用，只能注释掉；passwall 两个源本脚本已不再追加，
+#    一并 drop 以防上游默认值变更后又带回来。
+drop_feed() {
 	_feed_name="$1"
-	_feed_line="$2"
-	if grep -qE "^[[:space:]]*src-(git-full|git|branch|link)[[:space:]]+${_feed_name}([[:space:]]|$)" feeds.conf.default 2>/dev/null; then
-		echo "    feeds: ${_feed_name} 已存在，保留原有条目"
+	_feed_re="^[[:space:]]*src-(git-full|git|branch|link)[[:space:]]+${_feed_name}([[:space:]]|\$)"
+	if grep -qE "$_feed_re" feeds.conf.default 2>/dev/null; then
+		# 用 awk 注释而非 sed：正则内含 | 交替符，与 sed 的 s||| 分隔符冲突
+		awk -v re="$_feed_re" '$0 ~ re { print "#" $0; next } { print }' \
+			feeds.conf.default > feeds.conf.default.new &&
+			mv feeds.conf.default.new feeds.conf.default
+		echo "    feeds: 移除 ${_feed_name}"
 	else
-		printf '%s\n' "$_feed_line" >> feeds.conf.default
-		echo "    feeds: 追加 ${_feed_name}"
+		echo "    feeds: ${_feed_name} 不存在，跳过"
 	fi
 }
 
-add_feed helloworld 'src-git helloworld https://github.com/fw876/helloworld'
-add_feed passwall_packages 'src-git passwall_packages https://github.com/Openwrt-Passwall/openwrt-passwall-packages.git;main'
-add_feed passwall2 'src-git passwall2 https://github.com/Openwrt-Passwall/openwrt-passwall2.git;main'
-# iStore 应用商店已移除：不再拉取其 feed，避免无谓的源同步耗时
+# helloworld：SSR Plus 等插件专属源，相关插件均已关闭
+drop_feed helloworld
+# PassWall 生态：PassWall2 已移除，其包与源码均无需拉取
+drop_feed passwall_packages
+drop_feed passwall2
+# iStore：应用商店已移除
 
 echo "==> 旁路由配置完成"
