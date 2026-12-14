@@ -57,12 +57,13 @@
 | 上游网关 | `192.168.5.1` | `configure.sh` 顶部 `LAN_GATEWAY` |
 | DNS | `192.168.5.1`（交主路由解析，避免 DNS 泄漏） | `configure.sh` 顶部 `LAN_DNS` |
 | 用户名 / 密码 | `root` / `password` | `configure.sh` 顶部 `ROOT_PASSWORD_HASH` |
-| DHCPv4 | 关闭（`dhcp.lan.ignore=1`） | — |
+| DHCPv4 | 关闭（`dhcp.lan.ignore=1` + `dhcp.lan.dhcpv4=disabled`，两者缺一都会让 LuCI 显示成「服务器」） | `configure.sh` 首启脚本 |
 | IPv6 | 不发 RA、不响应 DHCPv6、不做 NDP 代理、不分配前缀 | — |
 | 时区 | `CST-8` / `Asia/Shanghai` | `configure.sh` |
-| Flow Offload / SFE | 关闭（会绕过 tproxy，见下） | `configure.sh` 预置段 |
+| Flow Offload / SFE | 关闭（会绕过 tproxy，见下） | `configure.sh` 预置段 + 守卫 |
 | 拥塞控制 | `bbr` + `fq` 队列 | 同上 |
-| ICMP 重定向 | 不发送、不接受 | 同上 |
+| ICMP 重定向 | 不发送、不接受（`all` 与接口级都写） | 同上 |
+| 配置固化 | 每次启动由 `/etc/init.d/bypass-guard` 纠正，防止升级保留配置后 DHCP 复活 | `configure.sh` |
 | NTP | 国内源（阿里 / pool / Cloudflare） | 同上 |
 | 界面语言 | 中文（`luci.main.lang=zh_cn`） | 同上 |
 
@@ -169,10 +170,10 @@ qm importdisk <vmid> openwrt-x86-64-generic-ext4-combined-efi.img local-lvm
 |---|---|
 | 接口 | LAN 直接绑 `eth0`（`network.lan.device`），无 `br-lan` 桥接；**不存在 WAN 接口** |
 | 地址 | 静态 `192.168.5.111/24`，网关与 DNS 均指向主路由 `192.168.5.1` |
-| DHCPv4 | 关闭：`dhcp.lan.ignore=1`，dnsmasq 仅保留 DNS 解析 |
+| DHCPv4 | 关闭，需**两个字段同时写**：`dhcp.lan.ignore=1`（dnsmasq 加 `--no-dhcp-interface`）与 `dhcp.lan.dhcpv4=disabled`（24.10 起的显式模式，决定 `--dhcp-range` 是否生成及 LuCI 显示）。只写前者时实际不应答、但界面仍显示「服务器」 |
 | IPv6 | `ra=disabled`、`dhcpv6=disabled`、`ndp=disabled`、`delegate=0`；协议栈保留（`CONFIG_IPV6=y`），不做地址分配 |
 | odhcpd | `maindhcp=0`，不接管 DHCPv4 |
-| 生效方式 | 由 `/etc/uci-defaults/99-bypass-router` 首启写入，执行后自动删除 |
+| 生效方式 | 首启由 `/etc/uci-defaults/99-bypass-router` 写入（执行后自动删除）；此后每次启动由 `/etc/init.d/bypass-guard`（`START=18`）纠正，见[编译流程与关键机制](#编译流程与关键机制)第 9 条 |
 
 > `ppp`、`ppp-mod-pppoe`、`odhcp6c`、`odhcpd-ipv6only` 随 LEDE 的 `DEFAULT_PACKAGES.router` 进入固件，但**没有任何接口引用**，既不会拨号也不会分配地址。要彻底剔除，须在 `configs/luci/*.config` 中显式写 `is not set`（原因见「编译流程与关键机制」第 3 条）。
 
@@ -235,7 +236,7 @@ IPSec / SoftEther / ZeroTier、iStore 应用商店、`material` / `netgear` 主�
 → 拉取插件源码(package.sh) → 编译 → 上传 bin → 打包 Release
 ```
 
-八处需要理解的设计：
+九处需要理解的设计：
 
 **1. 旁路由配置为什么放在 `uci-defaults` 而不是改 `config_generate`。**
 现行 LEDE 的 `package/base-files/files/bin/config_generate` 已重构为 `/etc/board.json` 驱动，内部只用 `uci -q batch` 生成配置，**不存在** `set network.lan.xxx` 这类字面行。向该文件末尾 `echo` 追加 `set ...` 只会被 shell 当作内建 `set` 命令执行，永远写不进 UCI。
@@ -265,6 +266,10 @@ LEDE 当前的 `luci` 集合 `DEPENDS:=+luci-light +luci-app-package-manager`，
 `kmod-tcp-bbr` 只负责把 `tcp_bbr.ko` 打进镜像；模块何时加载由 `AUTOLOAD` 决定——内核在**首次使用该拥塞算法时**才拉起它，而 `/etc/init.d/sysctl`（`START=11`）跑在任何 TCP 连接之前。于是写 `net.ipv4.tcp_congestion_control = bbr` 时模块尚不存在，内核返回 `ENOENT`，`sysctl -e` 静默跳过，系统继续用 `cubic`。`default_qdisc = fq` 不受影响（赋值 qdisc 会顺带拉起 `sch_fq`），所以这个错误非常隐蔽：`fq` 生效、`bbr` 不生效，日志里也无线索。
 对策是让模块在 boot 阶段常驻：`configure.sh` 在源码树内写 `package/base-files/files/etc/modules.d/99-tcp-bbr`（内容 `tcp_bbr`、`sch_fq`），`/etc/init.d/boot` 会在 `sysctl` 之前加载；首启脚本再 `modprobe` 一次并回写，作为上游时序变更后的兜底。
 
+**9. 关闭 DHCP 不能只写 `ignore`，且必须在每次启动复核。**
+24.10 起，接口 DHCP 多了一个显式字段 `dhcpv4`（`server` / `relay` / `disabled`，缺省 `server`）。它与旧的 `ignore` 是两条独立路径：`ignore=1` 让 `dnsmasq` 给该接口加 `--no-dhcp-interface` 并直接 `return`，不再生成 `--dhcp-range`；`dhcpv4=disabled` 则只抑制 `--dhcp-range`。**只写 `ignore` 时，实际不会分配地址，但 LuCI 的「DHCPv4 模式」仍显示「服务器」**——用户在界面上看到的就是「DHCP 开着」，且他一旦点了保存，LuCI 会按当前表单回写 `dhcpv4`，`ignore` 可能被一并覆盖，DHCP 真正复活。所以两个字段必须同时写，地址池字段（`start` / `limit` / `leasetime`）一并删除。
+另一层问题在于**时机**：`uci-defaults` 只在首次启动执行一次。升级时保留 `/etc/config`、或在 LuCI 里误改，配置不会自己纠回。因此 `configure.sh` 另生成 `/etc/init.d/bypass-guard`（`START=18`，晚于 `sysctl` 的 11、早于 `dnsmasq` 的 19 与 `network` 的 20），每次启动检查 DHCPv4/DHCPv6/RA/NDP/NDP 代理、`odhcpd.maindhcp`、`flow_offloading`，不符即改写并 `commit`，同时重写 `bbr`/`fq` 与接口级 `send_redirects`/`rp_filter`。首启脚本末尾执行 `bypass-guard enable` 建立 `S18` 链接。守卫只纠正上述固定项，幂等：值已正确时不写配置、不打日志。
+
 <br>
 
 ## 仓库结构
@@ -282,7 +287,7 @@ configs/
     ├── Standard.config      插件配置，根分区 900MB
     └── Lite.config          插件配置，根分区 800MB
 
-configure.sh                 固件参数：网络、密码、时区、feeds
+configure.sh                 固件参数：网络、密码、时区、feeds、内核参数、首启脚本与固化守卫
 package.sh                   插件源码拉取（当前仅 OpenClash）
 ```
 

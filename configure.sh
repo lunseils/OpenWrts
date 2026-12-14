@@ -67,13 +67,23 @@ uci -q batch <<-UCI_EOF
 UCI_EOF
 
 # --- LAN：本机不提供任何 DHCP 服务，地址分配完全由主路由负责 ---
-#   IPv4 : ignore=1        → dnsmasq 不在该接口监听 DHCP
+#   IPv4 需两个字段同时写，缺一不可：
+#     ignore='1'         → dnsmasq 加 --no-dhcp-interface，不监听该接口的 67 端口
+#     dhcpv4='disabled'  → 24.10 起新增的显式模式（server/relay/disabled），决定是否
+#                          生成 --dhcp-range。缺此字段时 LuCI 的「DHCPv4 模式」仍显示
+#                          「服务器」，虽然 ignore 已让 dnsmasq 不应答，界面与实际不符，
+#                          且用户一旦在 LuCI 保存一次就可能把 ignore 顶掉，DHCP 复活。
 #   IPv6 : ra/dhcpv6/ndp   → 不发 RA、不响应 DHCPv6、不做 NDP 代理
+# 地址池字段一并删除：既然不分发地址，start/limit/leasetime 只会让界面看起来仍像服务器。
 uci -q delete dhcp.lan.dhcpv6
 uci -q delete dhcp.lan.ra
+uci -q delete dhcp.lan.start
+uci -q delete dhcp.lan.limit
+uci -q delete dhcp.lan.leasetime
 
 uci -q batch <<-UCI_EOF
 	set dhcp.lan.ignore='1'
+	set dhcp.lan.dhcpv4='disabled'
 	set dhcp.lan.ra='disabled'
 	set dhcp.lan.dhcpv6='disabled'
 	set dhcp.lan.ndp='disabled'
@@ -139,6 +149,13 @@ uci commit network
 uci commit dhcp
 uci commit system
 
+# --- 固化守卫：注册开机启动链接 ---
+# 首启脚本只跑一次，而 sysupgrade 保留配置、或在 LuCI 里误改，都会让 DHCP/RA/offload
+# 重新打开。守卫每次启动把这几项纠回，避免"刷好能用、用一阵又坏"。
+if [ -x /etc/init.d/bypass-guard ]; then
+	/etc/init.d/bypass-guard enable
+fi
+
 exit 0
 BYPASS_EOF
 
@@ -150,6 +167,80 @@ sed -i \
 	-e "s|@LAN_DNS@|${LAN_DNS}|g" \
 	"$UCI_DEFAULTS"
 chmod 755 "$UCI_DEFAULTS"
+
+# 3b. 固化守卫：每次启动纠正会被"静默改回默认"的旁路由关键项
+#     背景：首启脚本只跑一次。sysupgrade 保留 /etc/config、或用户在某次 LuCI 保存后，
+#     DHCPv4（24.10 里是独立的 dhcpv4 字段，默认 server）会重新打开，表现为
+#     「刷好当时正常，用一阵子 DHCP 又开始发地址」。守卫在每次启动把它纠回。
+GUARD_FILE='package/base-files/files/etc/init.d/bypass-guard'
+mkdir -p "$(dirname "$GUARD_FILE")"
+cat > "$GUARD_FILE" <<'GUARD_EOF'
+#!/bin/sh /etc/rc.common
+# 旁路由固化守卫（由 configure.sh 生成，勿手改）
+# START=18：晚于 sysctl(11)，早于 dnsmasq(19) 与 network(20)。
+# 在 dnsmasq 启动前把配置纠正好，dnsmasq 读到的就是纠正后的值，不需要 reload。
+
+START=18
+
+start() {
+	local changed=0 opt dev
+
+	# --- DHCP：IPv4 与 IPv6 一律不由本机提供 ---
+	# ignore 与 dhcpv4 必须同时为关闭态：
+	#   ignore='1'         → dnsmasq 对该接口加 --no-dhcp-interface
+	#   dhcpv4='disabled'  → 24.10 的显式模式字段，决定 --dhcp-range 是否生成、LuCI 显示什么
+	# 只写 ignore 时，实际不应答但界面显示「服务器」，用户再保存一次就可能把 ignore 顶掉。
+	[ "$(uci -q get dhcp.lan.ignore)" = "1" ] || { uci -q set dhcp.lan.ignore='1'; changed=1; }
+	[ "$(uci -q get dhcp.lan.dhcpv4)" = "disabled" ] || { uci -q set dhcp.lan.dhcpv4='disabled'; changed=1; }
+	[ "$(uci -q get dhcp.lan.ra)" = "disabled" ] || { uci -q set dhcp.lan.ra='disabled'; changed=1; }
+	[ "$(uci -q get dhcp.lan.dhcpv6)" = "disabled" ] || { uci -q set dhcp.lan.dhcpv6='disabled'; changed=1; }
+	[ "$(uci -q get dhcp.lan.ndp)" = "disabled" ] || { uci -q set dhcp.lan.ndp='disabled'; changed=1; }
+	if [ -n "$(uci -q get dhcp.odhcpd)" ] && [ "$(uci -q get dhcp.odhcpd.maindhcp)" != "0" ]; then
+		uci -q set dhcp.odhcpd.maindhcp='0'
+		changed=1
+	fi
+
+	# --- flow offloading：开启后已建立连接绕过 netfilter，tproxy 规则失效 ---
+	for opt in flow_offloading flow_offloading_hw; do
+		[ "$(uci -q get "firewall.@defaults[0].$opt")" = "0" ] || {
+			uci -q set "firewall.@defaults[0].$opt=0"
+			changed=1
+		}
+	done
+
+	if [ "$changed" = "1" ]; then
+		uci -q commit dhcp
+		uci -q commit firewall
+		logger -t bypass-guard "已纠正旁路由配置（DHCP/RA/offload）"
+	fi
+
+	# --- 拥塞控制 ---
+	# sysctl 服务是 START=11，早于本脚本，那一轮写 bbr 时模块可能尚不存在
+	# （kmod 的 AUTOLOAD 只在首次使用该特性时触发），内核以 ENOENT 拒绝且静默跳过。
+	# 这里模块已由 /etc/modules.d/ 在 boot 早期加载，重写一次确保落到 bbr。
+	modprobe tcp_bbr 2>/dev/null
+	modprobe sch_fq 2>/dev/null
+	sysctl -q -w net.core.default_qdisc=fq 2>/dev/null
+	sysctl -q -w net.ipv4.tcp_congestion_control=bbr 2>/dev/null
+
+	# --- 单臂形态的接口级参数 ---
+	# all/default 只决定新建接口的默认值，对已存在的网卡不追溯；send_redirects、
+	# accept_redirects 实际只看接口级，rp_filter 取 max(all, 接口)。
+	sysctl -q -w net.ipv4.conf.default.send_redirects=0 2>/dev/null
+	sysctl -q -w net.ipv4.conf.default.accept_redirects=0 2>/dev/null
+	sysctl -q -w net.ipv4.conf.default.rp_filter=0 2>/dev/null
+	for dev in /sys/class/net/*; do
+		dev="${dev##*/}"
+		[ "$dev" = "lo" ] && continue
+		sysctl -q -w "net.ipv4.conf.${dev}.send_redirects=0" 2>/dev/null
+		sysctl -q -w "net.ipv4.conf.${dev}.accept_redirects=0" 2>/dev/null
+		sysctl -q -w "net.ipv4.conf.${dev}.rp_filter=0" 2>/dev/null
+	done
+
+	return 0
+}
+GUARD_EOF
+chmod 755 "$GUARD_FILE"
 
 # 4. 内核参数预置
 #    /etc/init.d/sysctl 为 START=11，早于 network（START=20）执行，按文件名顺序加载

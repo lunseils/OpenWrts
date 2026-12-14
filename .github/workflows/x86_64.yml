@@ -66,6 +66,13 @@ jobs:
         chmod +x $SYS_CONF_SH
         cd openwrt
         $GITHUB_WORKSPACE/$SYS_CONF_SH
+        # 构建期验收：旁路由关键预置必须真的落进生成物，否则固件发出去就是错的
+        grep -q "set dhcp.lan.dhcpv4='disabled'" package/base-files/files/etc/uci-defaults/99-bypass-router \
+          || { echo "::error::99-bypass-router 缺 dhcp.lan.dhcpv4=disabled（LuCI 会显示 DHCP 为服务器）"; exit 1; }
+        grep -q "set dhcp.lan.ignore='1'" package/base-files/files/etc/uci-defaults/99-bypass-router \
+          || { echo "::error::99-bypass-router 缺 dhcp.lan.ignore=1"; exit 1; }
+        test -x package/base-files/files/etc/init.d/bypass-guard \
+          || { echo "::error::缺少 /etc/init.d/bypass-guard 固化守卫"; exit 1; }
 
     - name: Update feeds
       run: cd openwrt && ./scripts/feeds update -a
