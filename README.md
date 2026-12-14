@@ -395,9 +395,8 @@ env:
 - **不要重新打开 firewall 的 flow offloading**：在 LuCI → 防火墙 → 常规设置 里勾选「软件流量分载」或「硬件流量分载」后，OpenClash 会出现「部分站点不走代理」——flow offload 让已建立连接绕过 netfilter 钩子，tproxy 规则不再命中。BBR 与它无关，可以保留。
 - **`luci-light (no such package)` 属于符号求解被打断，不是插件问题**：这类报错出现在 `package/install`，此时编译已全部完成。先 `grep CONFIG_PACKAGE_luci-light .config` 确认取值；若为 `n`，说明 Kconfig 的递归依赖又导致依赖链丢失，配置里的显式 LuCI 运行链需要补齐，而不是去改插件源码。
 - **`tools/*` 失败与 `.config` 无关**：`tools-y` 是写死的宿主工具链，改插件配置无法关闭。日志出现 `Download failed` + `Hash of the downloaded file does not match` 时，先看记录的两个 sha256——`e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855` 是**空文件**的哈希，等于上游地址返回了空响应，与本地配置无关。
-- **Release 403 不是编译失败**：日志里出现 `GitHub release failed with status: 403` / `Too many retries` 时，编译与打包其实都已完成，去该次运行的 Artifacts 下载即可；修复方式见「[Release 发布权限](#release-发布权限)」。
 - **PVE 下务必关闭网卡防火墙**：VM 网卡勾选 Firewall 后，PVE 会用 nftables 过滤该 VM 的转发流量，表现为「管理页能打开、终端却上不了网」。
-- **PVE 网卡模型默认是 E1000，建议改成 VirtIO**：PVE 新建虚拟机默认选 Intel E1000（模拟 82540EM），吞吐与小包转发都受模拟层拖累。旁路由要转发全网流量，应改为 VirtIO 并把 Multiqueue 设为 vCPU 数；改模型不用重编固件，两者在单网卡下都注册为 `eth0`。
+- **PVE 网卡模型建议改成 VirtIO**：旁路由要转发全网流量，应改为 VirtIO 并把 Multiqueue 设为 vCPU 数；改模型不用重编固件，两者在单网卡下都注册为 `eth0`。
 - **内核下载**：OpenClash 首次启动需要联网拉取 mihomo 内核；旁路由必须先能经主路由出网。
 - **无本地编译验证**：所有改动只能通过 Actions 构建验证，本地无 LEDE 源码树。
 
