@@ -32,7 +32,7 @@
 | 定位 | 单臂旁路由（旁路网关），部署在主路由与终端之间或旁挂 |
 | 平台 | 仅 `x86_64`，两个变体：`x86_64`（Standard）与 `x86_64Lite`（Lite） |
 | 源码 | 唯一来源 [coolsnowwolf/lede](https://github.com/coolsnowwolf/lede)，本仓库独立维护 |
-| 代理方案 | OpenClash（mihomo 内核）为默认入口；另带 v2rayA（xray-core 内核）可选，两者透明代理二选一 |
+| 代理方案 | OpenClash（mihomo 内核），唯一代理入口 |
 | 不启用 | DHCPv4 服务、RA 通告、DHCPv6 应答、NDP 代理、IPv6 前缀委派；无 WAN 接口，不做 PPPoE 拨号 |
 | 已裁剪 | 树莓派、Rockchip（NanoPi / Orange Pi）等非 x86 机型的工作流与配置 |
 
@@ -181,7 +181,6 @@ qm importdisk <vmid> openwrt-x86-64-generic-squashfs-combined-efi.img local-lvm
 ### 代理与加速
 
 - **透明代理**：`luci-app-openclash` + mihomo 内核，支持 redirect / tproxy / tun 三种接管；内核在首次启动时联网下载
-- **v2rayA 备选**：`v2raya` + `luci-app-v2raya` + `xray-core`，自带 Web 面板（`http://192.168.5.111:2017`）。首启脚本默认启用服务但不开透明代理，可在面板里导入节点后再启用；**其透明代理与 OpenClash 二选一**（同时开启会互相覆盖 nftables 规则）。xray-core 关闭了 NaiveProxy 出站（`CONFIG_XRAY_CORE_NAIVE`），不引入 Chromium/Cronet 原生库
 - **拥塞控制**：`fq` 队列 + `bbr` 拥塞控制（`kmod-sched` 的 `sch_fq.ko`、`kmod-tcp-bbr` 的 `tcp_bbr.ko`），由 `/etc/modules.d/99-tcp-bbr` 常驻模块、编译期 sysctl 与首启脚本三重固定，见「[内核与转发预置](#内核与转发预置)」
 - **DNS 单一接管**：解析由 dnsmasq（`dnsmasq-full`）承担、分流劫持由 OpenClash 承担，镜像内不含任何额外 DNS 加速组件，不存在争抢 53 端口
 - **nftables 支撑**：`kmod-nft-nat`、`kmod-nft-tproxy`、`kmod-tun`
@@ -206,7 +205,7 @@ qm importdisk <vmid> openwrt-x86-64-generic-squashfs-combined-efi.img local-lvm
 
 | 类别 | 插件 |
 |---|---|
-| 透明代理 | `luci-app-openclash`（mihomo 内核）；`v2raya` + `luci-app-v2raya`（xray-core 内核，Web 面板 2017 端口，可选，与 OpenClash 透明代理二选一） |
+| 透明代理 | `luci-app-openclash`（mihomo 内核） |
 | 代理支撑 | `kmod-nft-nat`、`kmod-nft-tproxy`、`kmod-tun` |
 | KMS 激活 | `luci-app-vlmcsd`、`vlmcsd`、`luci-i18n-vlmcsd-zh-cn` |
 | 队列与拥塞控制 | `kmod-sched`（`sch_fq`）、`kmod-tcp-bbr`（`tcp_bbr`）——纯内核件，无 LuCI 应用；`luci-app-turboacc` 不在镜像内（原因见「[这套固件是什么](#这套固件是什么)」第 3 条） |
@@ -225,7 +224,6 @@ IPSec / SoftEther / ZeroTier、iStore 应用商店、`material` / `netgear` 主�
 `configs/Driver.config` 原为上游的「全量 USB 驱动」清单，含 `smartdns` 核心、3G/4G 拨号工具（`comgt` / `qmi-utils` / `umbim` / `uqmi` / `usb-modeswitch`）、iPhone 共享工具（`usbmuxd` 系列）、USB 打印与音频驱动、NFS 内核模块，均与本固件用途无关，已移除；现只保留不依赖用户态也有意义的内核驱动。
 
 > OpenClash 为纯 LuCI 插件，mihomo 内核在**首次启动时联网拉取**。旁路由本身必须能出网（经主路由），否则内核下载会失败。
-> v2rayA 的内核 `xray-core` 随固件编译，无需联网下载；首启脚本把 `/etc/config/v2raya` 的 `enabled` 置 `1`，面板地址 `http://192.168.5.111:2017`。**OpenClash 与 v2rayA 的透明代理不能同时开启**，只保留一个。
 
 <br>
 
@@ -395,7 +393,6 @@ env:
 - **默认 root 密码为 `password`**哈希格式为 `$6$`（SHA-512），已在目标机 musl `crypt` 上实测可登录，不再是可秒破的 `$1$` MD5。**这是公开发布的默认值，刷机后第一件事就是改**：在 LuCI「系统 → 管理权」改，或配仓库 **Settings → Secrets → Actions → `ROOT_PASSWORD_HASH`**（`openssl passwd -6 '你的密码'` 生成），两个工作流会在执行 `configure.sh` 前替换该行，不改代码即可换密码。构建期会校验 `/etc/shadow` 的 root 字段与 `ROOT_PASSWORD_HASH` 一致且非空——否则 `sed` 未命中时固件会以**空密码**出厂。
 - **`eth0` 假设**：多网口 x86 机器的首个网口不一定是 `eth0`。若刷机后无法连通，改 `LAN_DEV` 重新编译。
 - **Lite 变体不含 USB 驱动**：`EXTEND_DRIVER` 为 `false`，`configs/Driver.config` 完全不会追加到 `.config`。靠 USB 网卡 / USB 存储联网或取数据的机器请刷 Standard；已刷 Lite 的机器若需补驱动，只能改开关重新编译，装 ipk 逐项补齐不现实（涉及 20 余个内核模块）。
-- **v2rayA 与 OpenClash 的透明代理二选一**：两者都通过 nftables tproxy 接管流量，同时开启会互相覆盖规则。使用 v2rayA 时先在 OpenClash 停止运行，再在 v2rayA 面板（`:2017`）里开启透明代理。
 - **代理与 DNS**：DNS 由 dnsmasq 与 OpenClash 接管，镜像内没有第三方 DNS 加速组件，不存在三方争抢 53 端口。
 - **不要重新打开 firewall 的 flow offloading**：在 LuCI → 防火墙 → 常规设置 里勾选「软件流量分载」或「硬件流量分载」后，OpenClash 会出现「部分站点不走代理」——flow offload 让已建立连接绕过 netfilter 钩子，tproxy 规则不再命中。BBR 与它无关，可以保留。
 - **`luci-light (no such package)` 属于符号求解被打断，不是插件问题**：这类报错出现在 `package/install`，此时编译已全部完成。先 `grep CONFIG_PACKAGE_luci-light .config` 确认取值；若为 `n`，说明 Kconfig 的递归依赖又导致依赖链丢失，配置里的显式 LuCI 运行链需要补齐，而不是去改插件源码。
