@@ -87,6 +87,8 @@ jobs:
           || { echo "::error::99-bypass-router 缺 dhcp.lan.dhcpv4=disabled（LuCI 会显示 DHCP 为服务器）"; exit 1; }
         grep -q "set dhcp.lan.ignore='1'" package/base-files/files/etc/uci-defaults/99-bypass-router \
           || { echo "::error::99-bypass-router 缺 dhcp.lan.ignore=1"; exit 1; }
+        grep -q "set v2raya.config.enabled='1'" package/base-files/files/etc/uci-defaults/99-bypass-router \
+          || { echo "::error::99-bypass-router 缺 v2raya.config.enabled=1（v2rayA 面板不会启动）"; exit 1; }
         test -x package/base-files/files/etc/init.d/bypass-guard \
           || { echo "::error::缺少 /etc/init.d/bypass-guard 固化守卫"; exit 1; }
         # 密码：sed 未命中时 root 字段会保持为空，固件即以空密码出厂
@@ -136,7 +138,9 @@ jobs:
                    CONFIG_PACKAGE_luci-app-openclash CONFIG_PACKAGE_kmod-nft-tproxy \
                    CONFIG_PACKAGE_kmod-tun CONFIG_PACKAGE_luci-app-vlmcsd \
                    CONFIG_PACKAGE_kmod-sched \
-                   CONFIG_PACKAGE_kmod-tcp-bbr; do
+                   CONFIG_PACKAGE_kmod-tcp-bbr \
+                   CONFIG_PACKAGE_v2raya CONFIG_PACKAGE_luci-app-v2raya \
+                   CONFIG_PACKAGE_xray-core; do
           grep -qx "$sym=y" .config || missing="$missing $sym"
         done
         if [ -n "$missing" ]; then
@@ -155,6 +159,9 @@ jobs:
           || { echo "::error::上游 x86 内核配置缺少 CONFIG_VIRTIO_NET=y（VirtIO 网卡不可用）"; exit 1; }
         grep -qx '# CONFIG_PACKAGE_kmod-e1000 is not set' .config \
           || { echo "::error::CONFIG_PACKAGE_kmod-e1000 未关闭（默认网卡应为 VirtIO）"; exit 1; }
+        # xray-core（v2rayA 内核）：关闭 NaiveProxy，避免下载 Chromium/Cronet 原生库
+        grep -qx '# CONFIG_XRAY_CORE_NAIVE is not set' .config \
+          || { echo "::error::CONFIG_XRAY_CORE_NAIVE 未关闭（xray-core 将引入 Cronet 工具链）"; exit 1; }
 
     - name: 下载源码依赖
       id: package

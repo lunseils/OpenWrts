@@ -154,6 +154,14 @@ if [ -n "$(uci -q get system.ntp)" ]; then
 	uci -q set system.ntp.enable_server='0'
 fi
 
+# --- v2rayA：默认启用服务，启动 Web 管理面板（2017 端口）---
+# 仅拉起 v2rayA 服务本身，未在面板中开启透明代理前不会写入 nftables 规则，
+# 可与 OpenClash 并存；两者同时开启透明代理会互相覆盖规则，使用时只留一个。
+if [ -f /etc/config/v2raya ]; then
+	uci -q set v2raya.config.enabled='1'
+	uci -q commit v2raya
+fi
+
 uci commit network
 uci commit dhcp
 uci commit system
